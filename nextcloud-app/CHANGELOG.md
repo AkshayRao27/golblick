@@ -2,6 +2,12 @@
 
 The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHub](https://github.com/AkshayRao27/golblick/releases), which also cover the command-line tool and the desktop viewer.
 
+## Unreleased
+
+### Fixed
+
+- A 360° MP4 that couldn't be read for a moment, for example on an external storage that was offline during a scan, lost its **Play as sphere** action until the next scan. The app now keeps what it knew about the file until it can read it again.
+
 ## 0.9.2 - 2026-11-17
 
 ### Added

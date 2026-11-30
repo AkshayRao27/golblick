@@ -174,17 +174,19 @@ final class SphericalTag {
 	 * video: Google's version 1 tag (this class's, and Insta360 Studio's) or
 	 * version 2 (an `sv3d` box in the sample description). Reads only the
 	 * top-level box headers and the movie header, which can be at either end.
+	 * Null when the file couldn't be read to the length it claims, so a storage
+	 * that is briefly offline isn't taken for an answer.
 	 *
 	 * @param resource $handle seekable
 	 */
-	public static function isSpherical($handle, int $length): bool {
+	public static function spherical($handle, int $length): ?bool {
 		for ($at = 0; $at + 8 <= $length;) {
 			if (fseek($handle, $at) !== 0) {
-				return false;
+				return null;
 			}
 			$head = fread($handle, 8);
 			if ($head === false || \strlen($head) !== 8) {
-				return false;
+				return null;
 			}
 			[, $size] = unpack('N', $head);
 			$type = substr($head, 4, 4);
@@ -192,7 +194,7 @@ final class SphericalTag {
 			if ($size === 1) {
 				$big = fread($handle, 8);
 				if ($big === false || \strlen($big) !== 8) {
-					return false;
+					return null;
 				}
 				[, $size] = unpack('J', $big);
 				$header = 16;
@@ -210,7 +212,7 @@ final class SphericalTag {
 				while (\strlen($moov) < $size - $header) {
 					$chunk = fread($handle, $size - $header - \strlen($moov));
 					if ($chunk === false || $chunk === '') {
-						return false;
+						return null;
 					}
 					$moov .= $chunk;
 				}

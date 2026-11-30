@@ -85,19 +85,24 @@ final class VideoStore {
 	 * this app saves next to their clips are, and Insta360 Studio's exports.
 	 */
 	public static function isSphericalVideo(File $file): bool {
+		return self::sphericalVideo($file) === true;
+	}
+
+	/** As isSphericalVideo, but null when the file couldn't be read. */
+	public static function sphericalVideo(File $file): ?bool {
 		if (!\in_array($file->getMimetype(), ['video/mp4', 'video/quicktime'], true)) {
 			return false;
 		}
 		try {
 			$handle = $file->fopen('r');
 		} catch (\Throwable $e) {
-			return false;
+			return null;
 		}
 		if ($handle === false) {
-			return false;
+			return null;
 		}
 		try {
-			return SphericalTag::isSpherical($handle, $file->getSize());
+			return SphericalTag::spherical($handle, $file->getSize());
 		} finally {
 			fclose($handle);
 		}

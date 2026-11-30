@@ -48,7 +48,13 @@ final class MarkSphericalVideo implements IEventListener {
 
 		$node = $event->getNode();
 		$metadata = $event->getMetadata();
-		if ($node instanceof File && \in_array($node->getMimetype(), self::TYPES, true) && VideoStore::isSphericalVideo($node)) {
+		$spherical = $node instanceof File && \in_array($node->getMimetype(), self::TYPES, true)
+			? VideoStore::sphericalVideo($node) : false;
+		if ($spherical === null) {
+			// Unreadable for now (an external storage offline): keep the last answer.
+			return;
+		}
+		if ($spherical) {
 			$metadata->setBool(self::KEY, true);
 		} elseif ($metadata->hasKey(self::KEY)) {
 			$metadata->unset(self::KEY);
