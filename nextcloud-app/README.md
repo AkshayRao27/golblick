@@ -122,6 +122,10 @@ The sphere player steadies the video as it plays, from the camera's own motion s
 
 To turn each frame by the right amount in every browser, each stitched copy carries its frame numbers in a thin strip along the bottom edge. The player never shows it, but played flat it shows as a flickering line along the bottom, and in another 360° player as a small spot straight below the camera. Thumbnails of the copies saved next to their clips leave it out.
 
+### Trimming
+
+To play only part of a clip, choose **Trim** from the **⋮** menu in the sphere player. The controls then show the whole clip with a handle at each end of the part to keep. Drag the handles, or press I at the first frame you want and O at the last; the button after the track picks the whole clip again. ✓ or Enter saves the trim, and ✕ or Esc leaves it as it was. From then on the player starts at the trim's first frame and stops at its last, for everyone who opens the clip, on share links too. Only someone who can change the clip can trim it. The trim is kept in the app's data, like the opening view: the clip and its stitched copy stay whole, so a copy saved next to the clip still plays in full in Memories and other players.
+
 ### In Memories
 
 With **Save each stitched copy next to its clip** on, each finished copy moves into the clip's folder as an ordinary MP4 named after the clip, ending in `.360.mp4`, marked as a 360° video the same way Insta360 Studio marks its exports. Memories lists it like any other video, under the day the clip was recorded, and any player that understands 360° video, such as [VLC](https://www.videolan.org/vlc/), plays it as one. Memories on its own would play it as a flat, stretched rectangle, so by default it opens as a sphere instead. Each user can change that on their personal settings page (see [Settings](#settings)), and the sphere button in Memories' viewer is there either way. Clicking the copy in Files plays it as a sphere.

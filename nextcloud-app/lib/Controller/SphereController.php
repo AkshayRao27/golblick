@@ -63,6 +63,9 @@ final class SphereController extends Controller {
 		if ($subject !== null) {
 			$answer['view'] = $this->views->get(...$subject);
 			$answer['canSetView'] = $subject[0]->isUpdateable();
+			if ($subject[1]) {
+				$answer['trim'] = $this->views->trim($subject[0]);
+			}
 		}
 
 		return new JSONResponse($answer);
@@ -107,6 +110,53 @@ final class SphereController extends Controller {
 		$this->views->clear($subject[0]);
 
 		return new JSONResponse(['view' => $this->views->get(...$subject)]);
+	}
+
+	/**
+	 * Play only $start to $end of this clip, in seconds (ViewStore::trim), on
+	 * every file of it. Anyone who can change the clip can, as with its view.
+	 */
+	#[NoAdminRequired]
+	#[FrontpageRoute(verb: 'PUT', url: '/sphere/{fileId}/trim', requirements: ['fileId' => '\d+'])]
+	public function setTrim(int $fileId, float $start, float $end): JSONResponse {
+		$clip = $this->clipToChange($fileId);
+		if ($clip instanceof JSONResponse) {
+			return $clip;
+		}
+		try {
+			$this->views->setTrim($clip, $start, $end);
+		} catch (\InvalidArgumentException $e) {
+			return new JSONResponse(['error' => $e->getMessage()], Http::STATUS_BAD_REQUEST);
+		}
+
+		return new JSONResponse(['trim' => $this->views->trim($clip)]);
+	}
+
+	/** The whole clip plays again. */
+	#[NoAdminRequired]
+	#[FrontpageRoute(verb: 'DELETE', url: '/sphere/{fileId}/trim', requirements: ['fileId' => '\d+'])]
+	public function clearTrim(int $fileId): JSONResponse {
+		$clip = $this->clipToChange($fileId);
+		if ($clip instanceof JSONResponse) {
+			return $clip;
+		}
+		$this->views->clearTrim($clip);
+
+		return new JSONResponse(['trim' => null]);
+	}
+
+	/** The clip $fileId belongs to, if this user may change it, or the answer saying why not. */
+	private function clipToChange(int $fileId): File|JSONResponse {
+		$file = $this->file($fileId);
+		$subject = $file === null ? null : self::subjectOf($file);
+		if ($subject === null || !$subject[1]) {
+			return new JSONResponse([], Http::STATUS_NOT_FOUND);
+		}
+		if (!$subject[0]->isUpdateable()) {
+			return new JSONResponse(['error' => 'You can\'t change this video, so you can\'t trim it.'], Http::STATUS_FORBIDDEN);
+		}
+
+		return $subject[0];
 	}
 
 	/**

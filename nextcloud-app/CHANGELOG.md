@@ -2,6 +2,16 @@
 
 The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHub](https://github.com/AkshayRao27/golblick/releases), which also cover the command-line tool and the desktop viewer.
 
+## Unreleased
+
+### Added
+
+- A clip can be trimmed in the sphere player: **Trim** in the **⋮** menu chooses the part that plays, with the same controls as the desktop player. The clip and its stitched copy aren't changed. See [Trimming](README.md#trimming).
+
+### Fixed
+
+- Pressing Enter in a video's sphere player, opened from Files, closed the player and opened the video again from the start.
+
 ## 0.9.3 - 2026-12-07
 
 ### Added

@@ -95,10 +95,13 @@ final class PublicSphereController extends PublicShareController {
 			$answer['video'] = false;
 		}
 
-		// Where it opens, but a visitor can't change that.
+		// Where it opens and the part that plays; a visitor can't change either.
 		$subject = $file === null ? null : SphereController::subjectOf($file);
 		if ($subject !== null) {
 			$answer['view'] = $this->views->get(...$subject);
+			if ($subject[1]) {
+				$answer['trim'] = $this->views->trim($subject[0]);
+			}
 		}
 
 		return new JSONResponse($answer + ['path' => $answer['sphere'] ? $path : null]);

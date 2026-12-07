@@ -20,7 +20,8 @@ use OCP\Files\SimpleFS\ISimpleFolder;
 /**
  * Where a sphere opens: the direction someone chose for a photo or a clip,
  * or else the middle of its panorama, which is the middle of Insta360
- * Studio's export of it.
+ * Studio's export of it. A clip's record also keeps its trim, the part of it
+ * that plays (trim()).
  *
  * A view belongs to the photo, or to the clip for a video, so every file of a
  * clip and its stitched copy open the same way. It is kept in the app's data
@@ -82,6 +83,36 @@ final class ViewStore {
 		$stored = $this->read($subject);
 		unset($stored['view']);
 		$this->write($subject, $stored);
+	}
+
+	/**
+	 * The part of a clip that plays, in seconds of the clip: `start` is its
+	 * first frame's time and `end` the time just after its last, as the
+	 * desktop player keeps it (golblick.views). Null for the whole clip.
+	 *
+	 * @return array{start: float, end: float}|null
+	 */
+	public function trim(File $clip): ?array {
+		$trim = $this->read($clip)['trim'] ?? null;
+		if (!\is_array($trim) || !is_numeric($trim['start'] ?? null) || !is_numeric($trim['end'] ?? null)) {
+			return null;
+		}
+
+		return ['start' => (float)$trim['start'], 'end' => (float)$trim['end']];
+	}
+
+	public function setTrim(File $clip, float $start, float $end): void {
+		if (!is_finite($start) || !is_finite($end) || $start < 0.0 || $end <= $start) {
+			throw new \InvalidArgumentException('start and end must be seconds, with the start before the end');
+		}
+		$this->write($clip, ['trim' => ['start' => round($start, 3), 'end' => round($end, 3)]] + $this->read($clip));
+	}
+
+	/** The whole clip plays again. */
+	public function clearTrim(File $clip): void {
+		$stored = $this->read($clip);
+		unset($stored['trim']);
+		$this->write($clip, $stored);
 	}
 
 	/**

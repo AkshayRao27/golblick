@@ -6,9 +6,10 @@
  * user or on a public share link.
  */
 import {
-  mdiBackupRestore, mdiChevronDown, mdiChevronLeft, mdiChevronRight, mdiChevronUp, mdiClose, mdiCompassOutline,
-  mdiDotsVertical, mdiFullscreen, mdiFullscreenExit, mdiImageFilterCenterFocus, mdiMagnifyMinusOutline,
-  mdiMagnifyPlusOutline, mdiPause, mdiPlay, mdiVideoStabilization, mdiVolumeHigh, mdiVolumeOff,
+  mdiArrowExpandHorizontal, mdiBackupRestore, mdiCheck, mdiChevronDown, mdiChevronLeft, mdiChevronRight, mdiChevronUp,
+  mdiClose, mdiCompassOutline, mdiContentCut, mdiDotsVertical, mdiFormatHorizontalAlignLeft, mdiFormatHorizontalAlignRight,
+  mdiFullscreen, mdiFullscreenExit, mdiImageFilterCenterFocus, mdiMagnifyMinusOutline, mdiMagnifyPlusOutline, mdiPause,
+  mdiPlay, mdiVideoStabilization, mdiVolumeHigh, mdiVolumeOff,
 } from '@mdi/js';
 import { getRequestToken } from '@nextcloud/auth';
 import { loadState } from '@nextcloud/initial-state';
@@ -31,8 +32,8 @@ const sphereUrl = (fileId: number) => generateUrl(config.share
  */
 export type Info = {
   sphere: boolean; etag: string | null; path?: string | null; video?: boolean; videoEtag?: string | null;
-  /** Where it opens (lib/Service/ViewStore.php), and whether this user may change that. */
-  view?: OpeningView; canSetView?: boolean;
+  /** Where it opens (lib/Service/ViewStore.php), and whether this user may change that, and a clip's trim. */
+  view?: OpeningView; canSetView?: boolean; trim?: Trim | null;
 };
 type OpeningView = { longitude: number; latitude: number; fov: number | null; chosen: boolean };
 const infoCache = new Map<number, Promise<Info>>();
@@ -199,7 +200,10 @@ export function svgIcon(path: string, size = 20): string {
  * when Memories opens straight into the sphere.
  */
 export async function openSphere(fileId: number, etag: string, name = '', isVideo = false, pageThrough = false): Promise<void> {
-  open?.();
+  // The sphere covers the page, so a call while one is open came from a key
+  // the page underneath saw first: Files opens the selected file on Enter,
+  // which would close this one mid-trim and open it again.
+  if (open) return;
 
   const overlay = document.createElement('div');
   overlay.className = 'golblick-sphere';
@@ -217,7 +221,7 @@ export async function openSphere(fileId: number, etag: string, name = '', isVide
     + 'background:rgba(0,0,0,.5);color:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0;';
 
   const status = document.createElement('div');
-  status.style.cssText = 'position:absolute;left:50%;bottom:16px;transform:translateX(-50%);z-index:1;padding:6px 12px;'
+  status.style.cssText = 'position:absolute;left:50%;bottom:16px;transform:translateX(-50%);z-index:1;padding:6px 12px;max-width:min(90%,760px);text-align:center;'
     + 'border-radius:16px;background:rgba(0,0,0,.5);color:#fff;font-size:13px;pointer-events:none;';
   status.textContent = 'Loading…';
 
@@ -229,10 +233,16 @@ export async function openSphere(fileId: number, etag: string, name = '', isVide
   let player: HTMLVideoElement | null = null;
   let navigation: HTMLElement | null = null;
   let wake = () => {};
+  let controls: Controls | null = null;
 
   // Capture phase, so the viewer underneath never sees these keys: Escape
   // would close it as well, and the arrows would page to another photo.
   const onKey = (e: KeyboardEvent) => {
+    if (controls?.key(e)) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      return;
+    }
     if (pageThrough && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
       shut();
       return;
@@ -286,7 +296,7 @@ export async function openSphere(fileId: number, etag: string, name = '', isVide
     const answer = await info(fileId).catch(() => null);
     if (closed) return;
     if (answer?.view) view.look(answer.view.longitude, answer.view.latitude, answer.view.fov);
-    navigation = navigationBar(fileId, answer, view, () => player, status, overlay, isVideo);
+    navigation = navigationBar(fileId, answer, view, () => player, status, overlay, isVideo, () => controls);
     overlay.append(navigation);
     // Keep the controls above the canvas.
     overlay.append(close, status);
@@ -306,14 +316,23 @@ export async function openSphere(fileId: number, etag: string, name = '', isVide
     player.playsInline = true;
     player.preload = 'auto';
     player.src = videoUrl(fileId, answer.videoEtag);
-    const controls = videoControls(player, () => view?.redraw());
+    let period: number | null = null;
+    const made = videoControls(player, () => view?.redraw(), {
+      trim: answer.trim ?? null,
+      // NTSC's 29.97 until the steadying track says otherwise; the cameras record at it.
+      period: () => period ?? 1001 / 30000,
+      save: answer.canSetView ? (trim) => saveTrim(fileId, trim) : null,
+      say: (text, seconds = 3) => tell(status, overlay, text, seconds),
+    });
+    controls = made;
+    const bar = made.bar;
     status.textContent = 'Loading video…';
     player.addEventListener('loadeddata', () => {
       if (closed || !player) return;
       view?.attachVideo(player);
       status.remove();
-      overlay.append(controls);
-      wake = autoHide(overlay, player, [navigation, controls, close].filter((part): part is HTMLElement => part !== null));
+      overlay.append(bar);
+      wake = autoHide(overlay, player, [navigation, bar, close].filter((part): part is HTMLElement => part !== null));
       // The click that opened this counts as permission to play with sound in
       // most browsers; where it doesn't, start muted and let the button unmute.
       player.play().catch(() => {
@@ -330,6 +349,7 @@ export async function openSphere(fileId: number, etag: string, name = '', isVide
     // the first time.
     void loadMotion(fileId, answer.videoEtag).then((motion) => {
       if (closed || !motion || !view) return;
+      period = motion.period;
       const steadyOn = preference('golblick-steady', true);
       const lockOn = preference('golblick-lock', true);
       view.setMotion(motion);
@@ -353,8 +373,10 @@ export async function openSphere(fileId: number, etag: string, name = '', isVide
         });
       lock.button.disabled = !steadyOn;
       lock.button.style.opacity = steadyOn ? '1' : '.4';
-      controls.insertBefore(steady.button, controls.lastChild);
-      controls.insertBefore(lock.button, controls.lastChild);
+      // In the playing controls, before the sound.
+      const playing = bar.firstElementChild as HTMLElement;
+      playing.insertBefore(steady.button, playing.lastChild);
+      playing.insertBefore(lock.button, playing.lastChild);
     });
     player.addEventListener('error', () => {
       if (!closed) status.textContent = 'The stitched video could not be played; showing the first frame.';
@@ -383,7 +405,8 @@ export async function openSphere(fileId: number, etag: string, name = '', isVide
  * would point somewhere else at the start.
  */
 function navigationBar(fileId: number, answer: Info | null, view: SphereView,
-  player: () => HTMLVideoElement | null, status: HTMLElement, overlay: HTMLElement, isVideo: boolean): HTMLElement {
+  player: () => HTMLVideoElement | null, status: HTMLElement, overlay: HTMLElement, isVideo: boolean,
+  controls: () => Controls | null): HTMLElement {
   const bar = document.createElement('div');
   // Above the video controls, which take the bottom edge.
   bar.style.cssText = `position:absolute;left:50%;bottom:${isVideo ? 72 : 16}px;transform:translateX(-50%);z-index:1;`
@@ -450,7 +473,9 @@ function navigationBar(fileId: number, answer: Info | null, view: SphereView,
     held(mdiMagnifyPlusOutline, 'Zoom in', () => turn(0, 0, 1 / 1.03)),
     full,
   );
-  if (answer?.canSetView && answer.view) bar.append(openingMenu(fileId, answer.view, view, player, status, overlay));
+  if (answer?.canSetView && answer.view) {
+    bar.append(openingMenu(fileId, answer.view, view, player, status, overlay, isVideo ? controls : null));
+  }
   return bar;
 }
 
@@ -489,7 +514,7 @@ function autoHide(overlay: HTMLElement, video: HTMLVideoElement, parts: HTMLElem
     part.addEventListener('pointerleave', () => over.delete(part));
     part.addEventListener('pointerdown', () => { holding = true; });
   }
-  const busy = () => holding || over.size > 0 || overlay.querySelector('[role="menu"]:not([hidden])') !== null;
+  const busy = () => holding || over.size > 0 || overlay.querySelector('[role="menu"]:not([hidden]), [data-golblick-trimming]') !== null;
   const idle = () => {
     window.clearTimeout(timer);
     timer = window.setTimeout(expire, IDLE);
@@ -557,15 +582,43 @@ function autoHide(overlay: HTMLElement, video: HTMLVideoElement, parts: HTMLElem
   return show;
 }
 
+/** Shows $text in the status line for a few seconds. */
+function tell(status: HTMLElement, overlay: HTMLElement, text: string, seconds = 3) {
+  // Above the turning bar while a video's controls hold the bottom edge.
+  status.style.bottom = overlay.querySelector('[data-golblick-controls]') ? '128px' : '16px';
+  status.textContent = text;
+  overlay.append(status);
+  window.setTimeout(() => { if (status.textContent === text) status.remove(); }, seconds * 1000);
+}
+
+/** Keep $trim for every file of this clip, or play the whole clip again for null. */
+async function saveTrim(fileId: number, trim: Trim | null): Promise<void> {
+  const response = await fetch(`${sphereUrl(fileId)}/trim`, {
+    method: trim ? 'PUT' : 'DELETE',
+    credentials: 'same-origin',
+    headers: { requesttoken: getRequestToken() ?? '', 'Content-Type': 'application/json' },
+    body: trim ? JSON.stringify(trim) : undefined,
+  });
+  const answer = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(answer.error ?? `${response.status} ${response.statusText}`);
+  // Every file of a clip shares the trim, so forget them all.
+  infoCache.clear();
+}
+
 /** A light highlight under the pointer, as the desktop viewer's buttons have. */
 function hover(b: HTMLElement, colour = 'rgba(255,255,255,.12)') {
   b.addEventListener('pointerenter', () => { b.style.background = colour; });
   b.addEventListener('pointerleave', () => { b.style.background = 'transparent'; });
 }
 
-/** The "⋮" button and its menu: open at this view next time, or the default way. */
+/**
+ * The "⋮" button and its menu: open at this view next time, or the default
+ * way, and for a video, trim it. Trimming is a mode of its own, as in the
+ * desktop player, so a clip isn't trimmed by a stray drag.
+ */
 function openingMenu(fileId: number, current: OpeningView, view: SphereView,
-  player: () => HTMLVideoElement | null, status: HTMLElement, overlay: HTMLElement): HTMLElement {
+  player: () => HTMLVideoElement | null, status: HTMLElement, overlay: HTMLElement,
+  controls: (() => Controls | null) | null): HTMLElement {
   const wrap = document.createElement('div');
   wrap.style.cssText = 'position:relative;display:flex;';
   const more = document.createElement('button');
@@ -603,6 +656,16 @@ function openingMenu(fileId: number, current: OpeningView, view: SphereView,
   };
   allowReset(current.chosen);
   menu.append(here, reset);
+  if (controls) {
+    const trim = item(mdiContentCut, 'Trim');
+    menu.append(trim);
+    trim.addEventListener('click', () => {
+      close();
+      const video = controls();
+      if (video) video.startTrimming();
+      else say('The video can be trimmed once it has been stitched and has loaded.');
+    });
+  }
   wrap.append(menu, more);
 
   const close = () => { menu.hidden = true; };
@@ -612,11 +675,7 @@ function openingMenu(fileId: number, current: OpeningView, view: SphereView,
   });
   overlay.addEventListener('pointerdown', (e) => { if (!wrap.contains(e.target as Node)) close(); });
 
-  const say = (text: string) => {
-    status.textContent = text;
-    overlay.append(status);
-    window.setTimeout(() => { if (status.textContent === text) status.remove(); }, 3000);
-  };
+  const say = (text: string) => tell(status, overlay, text);
   const send = async (method: 'PUT' | 'DELETE', body?: object): Promise<OpeningView | null> => {
     const response = await fetch(`${sphereUrl(fileId)}/view`, {
       method,
@@ -657,33 +716,87 @@ function openingMenu(fileId: number, current: OpeningView, view: SphereView,
   return wrap;
 }
 
-/** Play and pause, a seek bar with the time, and the sound's mute and volume, along the bottom. */
-function videoControls(video: HTMLVideoElement, redraw: () => void): HTMLElement {
+/** A clip's trim, the part of it that plays, in seconds: lib/Service/ViewStore.php. */
+export type Trim = { start: number; end: number };
+
+/** `m:ss.s`: a trim's ends, to a tenth, so two a few frames apart don't read the same. */
+const tenths = (t: number) => {
+  const n = Math.floor(t * 10);
+  return `${Math.floor(n / 600)}:${String(Math.floor((n % 600) / 10)).padStart(2, '0')}.${n % 10}`;
+};
+
+/**
+ * What the video controls need for trimming: the trim kept now, the time
+ * between frames, and how to save a trim, or null where this user can't.
+ */
+type Trimming = {
+  trim: Trim | null;
+  period: () => number;
+  save: ((trim: Trim | null) => Promise<void>) | null;
+  say: (text: string, seconds?: number) => void;
+};
+
+type Controls = {
+  bar: HTMLElement;
+  /** Shows the trimming controls in place of the others, if this user may trim. */
+  startTrimming: () => void;
+  /** A key for the controls: I, O, Enter and Escape while trimming. Returns whether it was taken. */
+  key: (e: KeyboardEvent) => boolean;
+};
+
+/**
+ * Play and pause, a seek bar with the time, and the sound's mute and volume,
+ * along the bottom. A trimmed clip plays only the part kept, and its seek bar
+ * and time cover only that part. While trimming, the bar holds the trimming
+ * controls instead: the same buttons, labels and order as the desktop
+ * player's (_video_controls in src/golblick/viewer.py in the library).
+ *
+ * The seek bar counts frames, as the desktop's does, so a trim's ends are
+ * frames. `period` is the time between them, from the steadying track, which
+ * reads the camera's own frame times; the stored ends are frame times, which
+ * the server reads back with the copy's own rate.
+ */
+function videoControls(video: HTMLVideoElement, redraw: () => void, trimming: Trimming): Controls {
   const bar = document.createElement('div');
+  bar.dataset.golblickControls = '';
   bar.style.cssText = 'position:absolute;left:12px;right:12px;bottom:12px;z-index:1;display:flex;align-items:center;gap:10px;'
     + 'padding:6px 10px;border-radius:22px;background:rgba(0,0,0,.55);color:#fff;font-size:13px;';
   // The sphere listens for drags on the canvas; keep the bar's own clicks and drags to itself.
   for (const type of ['pointerdown', 'pointermove', 'wheel', 'touchstart', 'touchmove']) {
     bar.addEventListener(type, (e) => e.stopPropagation(), { passive: true });
   }
+  const page = () => {
+    const div = document.createElement('div');
+    div.style.cssText = 'flex:1;display:flex;align-items:center;gap:10px;min-width:0;';
+    return div;
+  };
+  const playingPage = page();
+  const trimmingPage = page();
+  trimmingPage.hidden = true;
+  trimmingPage.style.display = 'none';
 
-  const button = (label: string): HTMLButtonElement => {
+  const button = (label: string, icon?: string): HTMLButtonElement => {
     const b = document.createElement('button');
     b.type = 'button';
     b.title = label;
     b.setAttribute('aria-label', label);
+    if (icon) b.innerHTML = svgIcon(icon, 20);
     b.style.cssText = 'flex:none;width:36px;height:36px;border:0;border-radius:50%;background:transparent;color:#fff;'
       + 'cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0;';
     return b;
   };
+  const label = () => {
+    const span = document.createElement('span');
+    span.style.cssText = 'flex:none;font-variant-numeric:tabular-nums;white-space:nowrap;';
+    return span;
+  };
   const play = button('Play');
   const mute = button('Mute');
-  const time = document.createElement('span');
-  time.style.cssText = 'flex:none;font-variant-numeric:tabular-nums;';
+  const time = label();
   const seek = document.createElement('input');
   seek.type = 'range';
   seek.min = '0';
-  seek.step = 'any';
+  seek.step = '1';
   seek.value = '0';
   seek.setAttribute('aria-label', 'Position');
   seek.style.cssText = 'flex:1;min-width:60px;accent-color:#fff;';
@@ -699,26 +812,156 @@ function videoControls(video: HTMLVideoElement, redraw: () => void): HTMLElement
   const sound = document.createElement('div');
   sound.style.cssText = 'flex:none;display:flex;align-items:center;gap:4px;';
 
+  const trimPlay = button('Play');
+  const at = label();
+  const startHere = button('Start the trim here (I)', mdiFormatHorizontalAlignLeft);
+  const track = trimTrack();
+  const endHere = button('End the trim here (O)', mdiFormatHorizontalAlignRight);
+  const whole = button('Play entire video', mdiArrowExpandHorizontal);
+  const keeps = label();
+  const cancel = button('Cancel trimming (Esc)', mdiClose);
+  const done = button('Save trimmed clip (Enter)', mdiCheck);
+
+  // Frames. A seek goes to the middle of a frame, and a time is read as the
+  // frame it falls in, a little early, so a frame's own start (what the
+  // browser reports for a frame drawn) and the middle both read as that frame
+  // when the period is slightly off over a long clip.
   const clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+  const period = () => trimming.period();
+  const frames = () => (Number.isFinite(video.duration) && video.duration > 0 ? Math.max(1, Math.round(video.duration / period())) : 1);
+  const frameAt = (t: number) => Math.max(0, Math.min(frames() - 1, Math.round(t / period() - 0.25)));
+  const seekTo = (frame: number) => { video.currentTime = (frame + 0.5) * period(); };
+  const current = () => frameAt(video.currentTime);
+
+  let kept = trimming.trim;
+  let choosing = false;
+  let draft: [number, number] = [0, 0];
+  /** The trim as frames, the first and the last kept, both included: golblick.views.trim_frames. */
+  const keptFrames = (): [number, number] => {
+    const n = frames();
+    if (!kept) return [0, n - 1];
+    const first = Math.min(n - 1, Math.max(0, Math.round(kept.start / period())));
+    return [first, Math.min(n - 1, Math.max(first, Math.round(kept.end / period()) - 1))];
+  };
+  /** While trimming, the part chosen so far; otherwise the part kept. */
+  const selection = () => (choosing ? draft : keptFrames());
+
   const update = () => {
     const playing = !video.paused && !video.ended;
-    play.innerHTML = svgIcon(playing ? mdiPause : mdiPlay, 22);
-    play.title = playing ? 'Pause' : 'Play';
-    play.setAttribute('aria-label', play.title);
+    for (const b of [play, trimPlay]) {
+      b.innerHTML = svgIcon(playing ? mdiPause : mdiPlay, 22);
+      b.title = playing ? 'Pause' : 'Play';
+      b.setAttribute('aria-label', b.title);
+    }
     mute.innerHTML = svgIcon(video.muted ? mdiVolumeOff : mdiVolumeHigh, 20);
     mute.title = video.muted ? 'Unmute' : 'Mute';
     mute.setAttribute('aria-label', mute.title);
     if (document.activeElement !== volume) volume.value = String(video.muted ? 0 : video.volume);
-    const duration = Number.isFinite(video.duration) ? video.duration : 0;
-    seek.max = String(duration);
-    if (document.activeElement !== seek) seek.value = String(video.currentTime);
-    time.textContent = `${clock(video.currentTime)} / ${clock(duration)}`;
+    const [first, last] = keptFrames();
+    const frame = current();
+    seek.min = String(first);
+    seek.max = String(last);
+    if (document.activeElement !== seek) seek.value = String(frame);
+    time.textContent = `${clock((Math.max(first, frame) - first) * period())} / ${clock((last + 1 - first) * period())}`;
+    at.textContent = tenths(frame * period());
+    const [from, to] = selection();
+    const n = frames();
+    whole.disabled = from === 0 && to === n - 1;
+    whole.style.opacity = whole.disabled ? '.4' : '1';
+    keeps.textContent = `Keeps ${tenths((to + 1 - from) * period())} of ${tenths(n * period())}`;
+    track.draw(n, selection(), frame);
   };
 
-  play.addEventListener('click', () => {
-    if (video.paused || video.ended) void video.play();
-    else video.pause();
+  // Playing covers only the selection, and starts again from its start once it has run out.
+  const toggle = () => {
+    if (!video.paused && !video.ended) {
+      video.pause();
+      return;
+    }
+    void video.play();
+  };
+  video.addEventListener('play', () => {
+    const [first, last] = selection();
+    const frame = current();
+    if (frame < first || frame >= last) seekTo(first);
   });
+  const stopAtEnd = (t: number) => {
+    const [, last] = selection();
+    if (!video.paused && frameAt(t) >= last) {
+      video.pause();
+      seekTo(last);
+    }
+  };
+  // Each frame drawn, where the browser says; timeupdate alone comes four times a second.
+  video.addEventListener('timeupdate', () => stopAtEnd(video.currentTime));
+  if ('requestVideoFrameCallback' in video) {
+    const onFrame = (_now: number, frame: VideoFrameCallbackMetadata) => {
+      stopAtEnd(frame.mediaTime);
+      video.requestVideoFrameCallback(onFrame);
+    };
+    video.requestVideoFrameCallback(onFrame);
+  }
+  // A trimmed clip opens at its start.
+  video.addEventListener('loadedmetadata', () => { if (kept) seekTo(keptFrames()[0]); }, { once: true });
+
+  const choose = (first: number, last: number) => {
+    const n = frames();
+    first = Math.max(0, Math.min(n - 1, first));
+    draft = [first, Math.max(first, Math.min(n - 1, last))];
+    update();
+  };
+  const setIn = () => {
+    const frame = current();
+    const [, last] = draft;
+    choose(frame, frame <= last ? last : frames() - 1);
+  };
+  const setOut = () => {
+    const frame = current();
+    const [first] = draft;
+    choose(frame >= first ? first : 0, frame);
+  };
+  const show = (on: boolean) => {
+    playingPage.hidden = on;
+    playingPage.style.display = on ? 'none' : 'flex';
+    trimmingPage.hidden = !on;
+    trimmingPage.style.display = on ? 'flex' : 'none';
+    // Kept on screen while trimming: autoHide() looks for this.
+    if (on) bar.dataset.golblickTrimming = '';
+    else delete bar.dataset.golblickTrimming;
+  };
+  const startTrimming = () => {
+    if (choosing || trimming.save === null) return;
+    video.pause();
+    choosing = true;
+    draft = keptFrames();
+    show(true);
+    update();
+    trimming.say('Drag the handles to choose the part of the video you want to keep, or press I at its first frame and O at its last · Enter saves your selection · Esc cancels the trimming process', 8);
+  };
+  const finish = (keep: boolean) => {
+    if (!choosing) return;
+    choosing = false;
+    show(false);
+    if (keep && trimming.save) {
+      const n = frames();
+      const [first, last] = draft;
+      const trim = first > 0 || last < n - 1 ? { start: first * period(), end: (last + 1) * period() } : null;
+      kept = trim;
+      trimming.save(trim).then(() => {
+        if (trim === null) trimming.say('Trim cleared: the whole video will play.');
+        else {
+          trimming.say(`Trim data saved: the video will now play from ${tenths(trim.start)} to ${tenths(trim.end)} of ${tenths(n * period())}. The video file itself has not been modified.`, 5);
+        }
+      }).catch((e: Error) => trimming.say(`Couldn't save the trim: ${e.message}`, 8));
+    }
+    const [first, last] = keptFrames();
+    const frame = current();
+    if (frame < first || frame > last) seekTo(Math.max(first, Math.min(last, frame)));
+    update();
+  };
+
+  play.addEventListener('click', toggle);
+  trimPlay.addEventListener('click', toggle);
   mute.addEventListener('click', () => {
     video.muted = !video.muted;
     if (!video.muted && video.volume === 0) video.volume = 1;
@@ -728,13 +971,28 @@ function videoControls(video: HTMLVideoElement, redraw: () => void): HTMLElement
     video.muted = video.volume === 0;
     rememberVolume(video.volume);
   });
-  seek.addEventListener('input', () => {
-    video.currentTime = Number(seek.value);
-  });
+  seek.addEventListener('input', () => seekTo(Number(seek.value)));
+  startHere.addEventListener('click', setIn);
+  endHere.addEventListener('click', setOut);
+  whole.addEventListener('click', () => choose(0, frames() - 1));
+  cancel.addEventListener('click', () => finish(false));
+  done.addEventListener('click', () => finish(true));
+  track.onMove = (handle, frame) => {
+    const [first, last] = draft;
+    if (handle === 'in') {
+      frame = Math.min(frame, last);
+      choose(frame, last);
+    } else if (handle === 'out') {
+      frame = Math.max(frame, first);
+      choose(first, frame);
+    }
+    seekTo(frame);
+  };
   // A paused video only shows the new frame once it has decoded it; redraw then.
   video.addEventListener('seeked', () => {
     if ('requestVideoFrameCallback' in video) video.requestVideoFrameCallback(() => redraw());
     else redraw();
+    update();
   });
   for (const type of ['play', 'pause', 'ended', 'timeupdate', 'volumechange', 'durationchange']) {
     video.addEventListener(type, update);
@@ -742,6 +1000,93 @@ function videoControls(video: HTMLVideoElement, redraw: () => void): HTMLElement
   update();
 
   sound.append(mute, volume);
-  bar.append(play, time, seek, sound);
-  return bar;
+  playingPage.append(play, time, seek, sound);
+  trimmingPage.append(trimPlay, at, startHere, track.element, endHere, whole, keeps, cancel, done);
+  bar.append(playingPage, trimmingPage);
+
+  const key = (e: KeyboardEvent): boolean => {
+    if (!choosing) return false;
+    switch (e.key) {
+      case 'i': case 'I': setIn(); return true;
+      case 'o': case 'O': setOut(); return true;
+      case 'Enter': finish(true); return true;
+      case 'Escape': finish(false); return true;
+      default: return false;
+    }
+  };
+  return { bar, startTrimming, key };
+}
+
+/**
+ * The whole clip as a track, the part chosen bright between two handles, and
+ * the frame on screen: _TrimTrack in the desktop player. A press near a handle
+ * drags it, anywhere else drags the frame on screen.
+ */
+function trimTrack() {
+  const HANDLE = 10;
+  const GRAB = 14;
+  const element = document.createElement('div');
+  element.setAttribute('role', 'group');
+  element.setAttribute('aria-label', 'Part of the video to keep');
+  element.style.cssText = 'flex:1;min-width:80px;height:36px;position:relative;cursor:pointer;touch-action:none;';
+  const part = (css: string) => {
+    const div = document.createElement('div');
+    div.style.cssText = `position:absolute;${css}`;
+    element.append(div);
+    return div;
+  };
+  part(`left:${HANDLE}px;right:${HANDLE}px;top:16px;height:4px;border-radius:2px;background:rgba(255,255,255,.24);`);
+  const band = part('top:15px;height:6px;background:rgba(255,255,255,.86);');
+  const handles = [0, 1].map(() => part(`top:5px;width:${HANDLE}px;height:26px;margin-left:-${HANDLE / 2}px;border-radius:3px;`
+    // A grip down the middle of each, as the desktop's has.
+    + 'background:linear-gradient(to right,#fff 4px,rgba(0,0,0,.6) 4px 6px,#fff 6px);'));
+  const head = part('top:2px;width:3px;height:32px;margin-left:-1.5px;border-radius:1.5px;background:rgb(255,200,40);');
+
+  let frames = 1;
+  let chosen: [number, number] = [0, 0];
+  let shown = 0;
+  const span = () => ({ left: HANDLE, width: Math.max(1, element.clientWidth - 2 * HANDLE) });
+  const xOf = (frame: number) => { const { left, width } = span(); return left + (width * frame) / Math.max(1, frames - 1); };
+  const frameAt = (x: number) => {
+    const { left, width } = span();
+    return Math.round(Math.max(0, Math.min(1, (x - left) / width)) * (frames - 1));
+  };
+  const near = (x: number): 'in' | 'out' | null => {
+    const [first, last] = chosen;
+    const d = { in: Math.abs(x - xOf(first)), out: Math.abs(x - xOf(last)) };
+    if (d.in > GRAB && d.out > GRAB) return null;
+    if (first === last) return x < xOf(first) ? 'in' : 'out';   // both ends on one frame: the side pressed
+    return d.in <= d.out ? 'in' : 'out';
+  };
+
+  const api = {
+    element,
+    onMove: (_handle: 'in' | 'out' | 'playhead', _frame: number) => {},
+    draw(n: number, selection: [number, number], frame: number) {
+      frames = n;
+      chosen = selection;
+      shown = frame;
+      const [x0, x1] = [xOf(selection[0]), xOf(selection[1])];
+      band.style.left = `${x0}px`;
+      band.style.width = `${x1 - x0}px`;
+      handles[0].style.left = `${x0}px`;
+      handles[1].style.left = `${x1}px`;
+      head.style.left = `${xOf(frame)}px`;
+    },
+  };
+  let dragging: 'in' | 'out' | 'playhead' | null = null;
+  const x = (e: PointerEvent) => e.clientX - element.getBoundingClientRect().left;
+  element.addEventListener('pointerdown', (e) => {
+    element.setPointerCapture(e.pointerId);
+    dragging = near(x(e)) ?? 'playhead';
+    api.onMove(dragging, frameAt(x(e)));
+  });
+  element.addEventListener('pointermove', (e) => {
+    if (dragging !== null) api.onMove(dragging, frameAt(x(e)));
+    else element.style.cursor = near(x(e)) !== null ? 'ew-resize' : 'pointer';
+  });
+  for (const type of ['pointerup', 'pointercancel']) element.addEventListener(type, () => { dragging = null; });
+  // Redrawn as the bar's width changes, so the handles stay on their frames.
+  new ResizeObserver(() => api.draw(frames, chosen, shown)).observe(element);
+  return api;
 }
