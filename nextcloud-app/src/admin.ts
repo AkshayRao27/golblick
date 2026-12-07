@@ -45,6 +45,8 @@ type Status = {
     worker: { alive: boolean; seen: number; device: string; encoder: string; stitch: boolean } | null;
     compose: { aio: boolean; yaml: string } | null;
     beside: number;
+    trace: { at: number; what: string }[];
+    lastRun: number | null;
   };
 };
 
@@ -96,6 +98,21 @@ const span = (seconds: number) => {
  * much of it is written, how fast that is going, and what is left at that
  * pace. Each clip runs at its own pace, so there's no estimate for the queue.
  */
+/**
+ * What the stitching job decided on its recent runs, for when a clip waited
+ * longer than expected. Folded away: it's for finding out why, not for reading.
+ */
+function jobTrace(trace: Status['videos']['trace'], lastRun: number | null): HTMLElement {
+  const when = (seconds: number) => new Date(seconds * 1000).toLocaleString([], {
+    weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+  });
+  return el('details', {},
+    el('summary', {}, `What the stitching job did recently (${lastRun === null ? 'it hasn\'t run yet' : `last run ${when(lastRun)}`})`),
+    el('ul', {}, ...(trace.length === 0
+      ? [el('li', {}, 'Nothing yet.')]
+      : trace.map((t) => el('li', {}, `${when(t.at)}: ${t.what}`)))));
+}
+
 function renderingLine(r: NonNullable<Status['videos']['rendering']>): string {
   const name = r.clip ? `${r.clip}` : 'One video';
   if (r.baking) return ` ${name} is being steadied on the GPU now.`;
@@ -399,6 +416,7 @@ function render(status: Status) {
     el('p', { className: 'golblick-progress' }, '3840 is sharper, but a browser that decodes video on the CPU may not be able to keep up with it, resulting in choppy playback. Changing the size stitches every clip again.'),
     videoWidthNote.node,
     el('p', { className: 'golblick-progress' }, videoProgress),
+    jobTrace(v.trace, v.lastRun),
     el('div', { className: 'golblick-actions' }, videoClear, besideClear), videoClearNote.node, besideClearNote.node,
 
     el('h3', {}, 'Integrations'),

@@ -83,10 +83,48 @@ final class VideoRender extends TimedJob {
 		if ($current !== null && !$this->collect($current)) {
 			return;   // still rendering
 		}
-		if (!$this->settings->flag('video_render') || !$this->store->isUsable() || !$this->settings->inVideoHours()) {
+		if (!$this->settings->flag('video_render')) {
+			$this->note('Stitching is off.');
+			return;
+		}
+		if (!$this->store->isUsable()) {
+			$this->note("The app's data folder can't be written to.");
+			return;
+		}
+		if (!$this->settings->inVideoHours()) {
+			$this->note('Outside the stitching hours.');
 			return;
 		}
 		$this->startNext();
+	}
+
+	/**
+	 * What the job decided on its recent runs, newest first. A run that
+	 * starts nothing leaves no other trace, so without this a clip that
+	 * waited a day for no visible reason can't be explained afterwards.
+	 *
+	 * @return list<array{at: int, what: string}>
+	 */
+	public function trace(): array {
+		$trace = json_decode($this->appConfig->getValueString(Application::APP_ID, 'video_trace', '[]'), true);
+
+		return \is_array($trace) ? array_values($trace) : [];
+	}
+
+	/**
+	 * Adds to the trace only when the decision changes, so a job that runs
+	 * every minute writes when something happens, not every minute.
+	 * Returns whether it was new.
+	 */
+	private function note(string $what): bool {
+		$trace = $this->trace();
+		if (($trace[0]['what'] ?? null) === $what) {
+			return false;
+		}
+		array_unshift($trace, ['at' => time(), 'what' => $what]);
+		$this->appConfig->setValueString(Application::APP_ID, 'video_trace', json_encode(\array_slice($trace, 0, 20)));
+
+		return true;
 	}
 
 	/** @return array{fileid: int, name: string, deadline: int, started?: int, attempts: int, guards?: bool, seam?: string, phase?: string, steadied?: bool, clip?: string, duration?: float}|null */
@@ -310,6 +348,7 @@ final class VideoRender extends TimedJob {
 		$retry = $this->appConfig->getValueString(Application::APP_ID, 'video_retry', '');
 		$cpu = $this->cpuOnly();
 
+		$unopened = [];
 		foreach ($this->candidates() as $row) {
 			$name = VideoStore::nameFor($row['fileid'], $row['etag'], $width);
 			if (isset($finished[$name]) || isset($failed[$name])) {
@@ -317,6 +356,7 @@ final class VideoRender extends TimedJob {
 			}
 			$file = $this->open($row['fileid']);
 			if ($file === null) {
+				$unopened[] = $row['name'] . ' (file id ' . $row['fileid'] . ')';
 				continue;
 			}
 			try {
@@ -340,9 +380,31 @@ final class VideoRender extends TimedJob {
 				'duration' => $started['duration'],
 			]));
 			$this->appConfig->deleteKey(Application::APP_ID, 'video_retry');
+			$this->note('Started ' . $file->getName() . '.' . $this->skipped($unopened));
 
 			return;
 		}
+		$this->note('Nothing left to stitch.' . $this->skipped($unopened));
+	}
+
+	/** The clips this run passed over because no user could open them, logged once while it lasts. */
+	private function skipped(array $unopened): string {
+		$logged = $this->appConfig->getValueString(Application::APP_ID, 'video_unopened', '');
+		if ($unopened === []) {
+			if ($logged !== '') {
+				$this->appConfig->deleteKey(Application::APP_ID, 'video_unopened');
+			}
+			return '';
+		}
+		$what = ' Passed over ' . \count($unopened) . " that no user's folder could open: " . implode(', ', \array_slice($unopened, 0, 5))
+			. (\count($unopened) > 5 ? ', …' : '') . '.';
+		$key = implode(',', $unopened);
+		if ($logged !== $key) {
+			$this->appConfig->setValueString(Application::APP_ID, 'video_unopened', $key);
+			$this->logger->warning('golblick: ' . trim($what), ['app' => 'golblick']);
+		}
+
+		return $what;
 	}
 
 	private function fail(string $name, string $why): void {
@@ -380,7 +442,7 @@ final class VideoRender extends TimedJob {
 	 * Every clip's first file, newest first. Only under files/, as in Prerender.
 	 * `size` adds the second lens file of a OneR or X3 clip, which is half of it.
 	 *
-	 * @return list<array{fileid: int, etag: string, size: int}>
+	 * @return list<array{fileid: int, etag: string, size: int, name: string}>
 	 */
 	public function candidates(): array {
 		$qb = $this->db->getQueryBuilder();
@@ -396,7 +458,7 @@ final class VideoRender extends TimedJob {
 		while ($row = $result->fetch()) {
 			$name = (string)$row['name'];
 			if (preg_match(self::MASTER, $name)) {
-				$rows[] = ['fileid' => (int)$row['fileid'], 'etag' => (string)$row['etag'], 'size' => (int)$row['size'],
+				$rows[] = ['fileid' => (int)$row['fileid'], 'etag' => (string)$row['etag'], 'size' => (int)$row['size'], 'name' => $name,
 					'key' => $row['parent'] . '/' . strtolower(preg_replace('/_00_/', '_', $name, 1))];
 			} elseif (preg_match('/^VID_\d{8}_\d{6}_10_\d+\.insv$/i', $name)) {
 				$partners[$row['parent'] . '/' . strtolower(preg_replace('/_10_/', '_', $name, 1))] = (int)$row['size'];

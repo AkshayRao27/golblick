@@ -4,6 +4,10 @@ The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHu
 
 ## Unreleased
 
+### Added
+
+- The Videos settings show when the stitching job last ran and what it decided on its recent runs: which clip it started, that it was outside the stitching hours, or that nothing was left. A clip that no user's folder can open is named there and in the server log, where before it was skipped without a trace.
+
 ### Fixed
 
 - A 360° MP4 that couldn't be read for a moment, for example on an external storage that was offline during a scan, lost its **Play as sphere** action until the next scan. The app now keeps what it knew about the file until it can read it again.

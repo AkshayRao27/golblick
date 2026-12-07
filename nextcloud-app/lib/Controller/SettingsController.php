@@ -20,6 +20,7 @@ use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http;
 use OCP\AppFramework\Http\Attribute\FrontpageRoute;
 use OCP\AppFramework\Http\JSONResponse;
+use OCP\BackgroundJob\IJobList;
 use OCP\IRequest;
 
 /**
@@ -38,6 +39,7 @@ final class SettingsController extends Controller {
 		private BakeQueue $bake,
 		private VideoRenderer $renderer,
 		private WorkerCompose $compose,
+		private IJobList $jobs,
 	) {
 		parent::__construct($appName, $request);
 	}
@@ -79,7 +81,18 @@ final class SettingsController extends Controller {
 			'worker' => $this->bake->worker(),
 			'compose' => $this->compose->build(),
 			'failed' => \count(array_filter(array_keys($failed), static fn (string $name): bool => str_ends_with($name, $width))),
+			'trace' => $this->videoJob->trace(),
+			'lastRun' => $this->lastRun(),
 		];
+	}
+
+	/** When cron last ran the video job, so a job that isn't running at all shows as that. */
+	private function lastRun(): ?int {
+		foreach ($this->jobs->getJobsIterator(VideoRender::class, 1, 0) as $job) {
+			return $job->getLastRun() ?: null;
+		}
+
+		return null;
 	}
 
 	#[FrontpageRoute(verb: 'POST', url: '/settings/videos/clear')]
