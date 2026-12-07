@@ -235,8 +235,9 @@ export async function openSphere(fileId: number, etag: string, name = '', isVide
   let wake = () => {};
   let controls: Controls | null = null;
 
-  // Capture phase, so the viewer underneath never sees these keys: Escape
-  // would close it as well, and the arrows would page to another photo.
+  // No key reaches the page underneath: Files would act on the selected file
+  // (Delete asks to delete it). AGENT-NOTES.md § Trims.
+  const outside = (e: Event) => !(e.target instanceof Node && overlay.contains(e.target));
   const onKey = (e: KeyboardEvent) => {
     if (controls?.key(e)) {
       e.stopImmediatePropagation();
@@ -256,13 +257,33 @@ export async function openSphere(fileId: number, etag: string, name = '', isVide
     if (['Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', ' '].includes(e.key)) {
       e.stopImmediatePropagation();
       e.preventDefault();
+    } else if (outside(e)) {
+      e.stopImmediatePropagation();
+      // Enter would click whatever still has focus underneath.
+      if (e.key === 'Enter') e.preventDefault();
     }
   };
+  const onKeyUp = (e: KeyboardEvent) => {
+    if (!outside(e)) return;
+    e.stopImmediatePropagation();
+    // A button underneath clicks on Space's keyup.
+    if (e.key === ' ' || e.key === 'Enter') e.preventDefault();
+  };
+  const contain = (e: KeyboardEvent) => e.stopPropagation();
+  overlay.addEventListener('keydown', contain);
+  overlay.addEventListener('keyup', contain);
+  // Off the menu item that opened it, so no key lands on the page underneath.
+  const focusedBefore = document.activeElement;
+  overlay.tabIndex = -1;
+  overlay.style.outline = 'none';
+  overlay.focus({ preventScroll: true });
 
   const shut = () => {
     if (closed) return;
     closed = true;
     window.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('keyup', onKeyUp, true);
+    if (focusedBefore instanceof HTMLElement && focusedBefore.isConnected) focusedBefore.focus({ preventScroll: true });
     if (player) {
       // Stop the download as well as the sound.
       player.pause();
@@ -276,6 +297,7 @@ export async function openSphere(fileId: number, etag: string, name = '', isVide
   open = shut;
   close.addEventListener('click', shut);
   window.addEventListener('keydown', onKey, true);
+  window.addEventListener('keyup', onKeyUp, true);
 
   const full = `${sphereUrl(fileId)}?etag=${encodeURIComponent(etag)}`;
 

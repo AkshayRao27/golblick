@@ -10,7 +10,7 @@ The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHu
 
 ### Fixed
 
-- Pressing Enter in a video's sphere player, opened from Files, closed the player and opened the video again from the start.
+- In a sphere opened from Files, keys went on to Files underneath: Delete asked to delete the file, and Enter closed a video's player and opened the video again from the start.
 
 ## 0.9.3 - 2026-12-07
 
