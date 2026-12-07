@@ -20,7 +20,13 @@
 // #defines from the job: WIDTH (output width), MARK (1 to set the frame
 // code's baked bit: the copy is steadied and the player mustn't steady it
 // again), SAMPLES (how many turns across each frame's readout the shutter
-// input holds; 0, no such input and the rolling shutter is left in).
+// input holds; 0, no such input and the rolling shutter is left in), FIRST
+// (the clip's frame number of the copy's first frame, when the copy is of
+// part of the clip; the track and the shutter input cover the whole clip).
+
+#ifndef FIRST
+#define FIRST 0
+#endif
 
 __constant sampler_t pick = CLK_NORMALIZED_COORDS_FALSE | CLK_ADDRESS_CLAMP_TO_EDGE | CLK_FILTER_NEAREST;
 __constant sampler_t smooth = CLK_NORMALIZED_COORDS_FALSE | CLK_ADDRESS_CLAMP_TO_EDGE | CLK_FILTER_LINEAR;
@@ -96,7 +102,7 @@ float2 lens(__read_only image2d_t img, float2 at, float scale) {
     return read_imagef(img, smooth, c).xy;
 }
 
-__kernel void stitch(__write_only image2d_t dst, unsigned int index,
+__kernel void stitch(__write_only image2d_t dst, unsigned int graph_n,
                      __read_only image2d_t lens0, __read_only image2d_t lens1,
                      __read_only image2d_t blur0, __read_only image2d_t blur1,
                      __read_only image2d_t ta, __read_only image2d_t tb, __read_only image2d_t tc,
@@ -106,6 +112,7 @@ __kernel void stitch(__write_only image2d_t dst, unsigned int index,
                      , __read_only image2d_t shutter
 #endif
                      ) {
+    unsigned int index = graph_n + FIRST;   // the clip's frame number
     int2 p = (int2)(get_global_id(0), get_global_id(1));
     int2 size = get_image_dim(dst);
     bool chroma = size.x < WIDTH;

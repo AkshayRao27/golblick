@@ -215,7 +215,7 @@ final class VideoRender extends TimedJob {
 		}
 		$file = $this->open($current['fileid']);
 		try {
-			if ($file === null || !$this->bake->start($current['name'], $file, $this->settings->videoWidth())) {
+			if ($file === null || !$this->bake->start($current['name'], $file, $this->settings->videoWidth(), $current['first'] ?? 0)) {
 				return false;
 			}
 		} catch (FormatError $e) {
@@ -315,7 +315,9 @@ final class VideoRender extends TimedJob {
 		if ($file === null) {
 			return;
 		}
-		if ($this->views->trim($file) !== null) {
+		$trim = $this->views->trim($file);
+		$range = $this->store->rangeOf($name);
+		if ($trim !== null && $range === null) {
 			$this->queueCut($fileId);
 			return;
 		}
@@ -323,6 +325,11 @@ final class VideoRender extends TimedJob {
 			$this->renderer->publish($file, $name, $user);
 		} catch (FormatError $e) {
 			$this->logger->warning("golblick: kept $name in app data: " . $e->getMessage(), ['app' => 'golblick']);
+			return;
+		}
+		// Stitched from the part kept, which has changed since.
+		if ($range !== null && ($trim === null || !self::sameTrim($trim, $range))) {
+			$this->queueCut($fileId);
 		}
 	}
 
@@ -380,7 +387,7 @@ final class VideoRender extends TimedJob {
 				continue;
 			}
 			try {
-				$started = $this->renderer->start($file, !isset($cpu[$name]));
+				$started = $this->renderer->start($file, !isset($cpu[$name]), $this->partToStitch($file));
 			} catch (\Throwable $e) {
 				$this->fail($name, $e->getMessage());
 				continue;   // nothing was started; try the next one
@@ -398,6 +405,7 @@ final class VideoRender extends TimedJob {
 				// For the settings page: which clip, and how long it is.
 				'clip' => $file->getName(),
 				'duration' => $started['duration'],
+				'first' => $started['first'],
 			]));
 			$this->appConfig->deleteKey(Application::APP_ID, 'video_retry');
 			$this->note('Started ' . $file->getName() . '.' . $this->skipped($unopened));
@@ -405,6 +413,18 @@ final class VideoRender extends TimedJob {
 			return;
 		}
 		$this->note('Nothing left to stitch.' . $this->skipped($unopened));
+	}
+
+	/**
+	 * The part of $file to stitch: only its trim when that's all that will be
+	 * kept, a trimmed clip whose owner let the rest go (ViewStore::dropsCut)
+	 * with copies saved next to clips. Otherwise all of it, which a trim is
+	 * then cut from, so the trim can still be made longer.
+	 *
+	 * @return array{start: float, end: float}|null
+	 */
+	private function partToStitch(File $file): ?array {
+		return $this->settings->flag('video_beside') && $this->views->dropsCut($file) ? $this->views->trim($file) : null;
 	}
 
 	/** Have $fileId's copy next to it brought into line with its trim, on a coming run. */
@@ -444,6 +464,15 @@ final class VideoRender extends TimedJob {
 		$full = "$root/$name.mp4";
 		if (!$this->store->isBeside($name) && !is_file($full)) {
 			return false;   // not stitched at this size yet; besideClip() queues it again when it is
+		}
+		if (is_file($full) && $this->store->rangeOf($name) !== null) {
+			// Stitched from the part kept and still in here: next to the clip, it's the cut copy.
+			try {
+				$this->renderer->publish($file, $name, $user);
+			} catch (FormatError $e) {
+				$this->logger->warning("golblick: kept $name in app data: " . $e->getMessage(), ['app' => 'golblick']);
+				return false;
+			}
 		}
 		$trim = $this->views->trim($file);
 		$cut = $this->store->trimmedOf($name);

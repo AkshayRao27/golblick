@@ -8,6 +8,7 @@ declare(strict_types=1);
 
 namespace OCA\Golblick\Service;
 
+use OCA\Golblick\Insta360\FormatError;
 use OCP\Files\File;
 use OCP\IConfig;
 
@@ -35,7 +36,8 @@ use OCP\IConfig;
  * left here so the job knows that clip is done -- and doesn't make it again
  * if someone deletes the copy. A trimmed clip's copy there is cut to its trim
  * (VideoRenderer::startCut) and the full one stays in here, so the trim can
- * change; <name>.trimmed holds the trim it was cut to.
+ * change; <name>.trimmed holds the trim it was cut to. A copy stitched from
+ * only the trimmed part (VideoRenderer::start) has <name>.range while it's in here.
  */
 final class VideoStore {
 	public function __construct(
@@ -168,6 +170,35 @@ final class VideoStore {
 	}
 
 	/**
+	 * The part of the clip the copy <name>.mp4 in here holds, when it was
+	 * stitched from only that part (VideoRenderer::start), or null for the
+	 * whole clip. Written when the stitch starts, so a copy never outlives it.
+	 *
+	 * @return array{start: float, end: float}|null
+	 */
+	public function rangeOf(string $name): ?array {
+		$data = json_decode((string)@file_get_contents($this->root() . "/$name.range"), true);
+		if (!\is_array($data) || !is_numeric($data['start'] ?? null) || !is_numeric($data['end'] ?? null)) {
+			return null;
+		}
+
+		return ['start' => (float)$data['start'], 'end' => (float)$data['end']];
+	}
+
+	/** @param array{start: float, end: float}|null $range */
+	public function markRange(string $name, ?array $range): void {
+		$root = $this->root();
+		if ($root === null) {
+			return;
+		}
+		if ($range === null) {
+			@unlink("$root/$name.range");
+		} elseif (@file_put_contents("$root/$name.range", json_encode(['start' => $range['start'], 'end' => $range['end']])) === false) {
+			throw new FormatError('could not record the part of the clip being stitched');
+		}
+	}
+
+	/**
 	 * The part of the clip the copy playable() serves for $file holds, in
 	 * seconds of the clip, when that copy is one cut to a trim: the copy next
 	 * to the clip, played from Files once its full copy is gone, or opened
@@ -183,8 +214,11 @@ final class VideoStore {
 		}
 		if ($isClip) {
 			$path = $this->ready($master);
-			if ($path === null || \dirname($path) === $this->root()) {
+			if ($path === null) {
 				return null;
+			}
+			if (\dirname($path) === $this->root()) {
+				return $this->rangeOf(basename($path, '.mp4'));
 			}
 		} elseif (self::beside($master)?->getId() !== $file->getId()) {
 			return null;
@@ -397,9 +431,11 @@ final class VideoStore {
 				@unlink($path);
 			}
 		}
-		foreach (glob(($this->root() ?? '/nonexistent') . "/$fileId-*.trimmed") ?: [] as $path) {
-			if (basename($path, '.trimmed') !== $keep) {
-				@unlink($path);
+		foreach (['trimmed', 'range'] as $marker) {
+			foreach (glob(($this->root() ?? '/nonexistent') . "/$fileId-*.$marker") ?: [] as $path) {
+				if (basename($path, ".$marker") !== $keep) {
+					@unlink($path);
+				}
 			}
 		}
 	}

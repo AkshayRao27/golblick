@@ -7,7 +7,13 @@
 //
 // The output is the frame as the player would show it steadied, and its frame
 // code (lib/Render/FrameCode.php) redrawn with bit 19 set, which tells the
-// player the copy is already steady.
+// player the copy is already steady. FIRST is the clip's frame number of the
+// copy's first frame, when the copy is of part of the clip; the track covers
+// the whole clip.
+
+#ifndef FIRST
+#define FIRST 0
+#endif
 
 __constant sampler_t pick = CLK_NORMALIZED_COORDS_FALSE | CLK_ADDRESS_CLAMP_TO_EDGE | CLK_FILTER_NEAREST;
 __constant sampler_t blend = CLK_NORMALIZED_COORDS_TRUE | CLK_ADDRESS_REPEAT | CLK_FILTER_LINEAR;
@@ -21,9 +27,10 @@ float3 turn(float4 q, float3 v) {
     return v + 2.0f * cross(u, cross(u, v) + q.x * v);
 }
 
-// index is the frame's number in the filter graph, which is ffmpeg's n when
+// graph_n is the frame's number in the filter graph, which is ffmpeg's n when
 // the copy was rendered: the copy is decoded in order and nothing is dropped.
-__kernel void steady(__write_only image2d_t dst, unsigned int index, __read_only image2d_t src, __read_only image2d_t track) {
+__kernel void steady(__write_only image2d_t dst, unsigned int graph_n, __read_only image2d_t src, __read_only image2d_t track) {
+    unsigned int index = graph_n + FIRST;   // the clip's frame number
     int2 p = (int2)(get_global_id(0), get_global_id(1));
     int2 size = get_image_dim(dst);
 

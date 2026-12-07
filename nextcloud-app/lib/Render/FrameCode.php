@@ -30,8 +30,12 @@ final class FrameCode {
 	public const CELLS = 2 * self::BITS;
 	public const ROWS = 16;
 
-	/** The ffmpeg filters that draw it, to append to a chain on a $width x $width/2 frame. */
-	public static function filter(int $width): string {
+	/**
+	 * The ffmpeg filters that draw it, to append to a chain on a $width x
+	 * $width/2 frame. $first is the clip's frame number of the chain's first
+	 * frame, for a copy stitched from part of the clip.
+	 */
+	public static function filter(int $width, int $first = 0): string {
 		$top = intdiv($width, 2) - self::ROWS;
 		$filters = [sprintf('drawbox=x=0:y=%d:w=%d:h=%d:c=black:t=fill', $top, $width, self::ROWS)];
 		for ($cell = 0; $cell < self::CELLS; $cell++) {
@@ -42,7 +46,7 @@ final class FrameCode {
 			// isn't; a render is never baked, so its flag is always clear.
 			$enable = $bit === self::BAKED
 				? ($cell % 2 === 0 ? null : '')
-				: sprintf(":enable='eq(mod(floor(n/%d),2),%d)'", 1 << $bit, $cell % 2 === 0 ? 1 : 0);
+				: sprintf(":enable='eq(mod(floor((n+%d)/%d),2),%d)'", $first, 1 << $bit, $cell % 2 === 0 ? 1 : 0);
 			if ($enable !== null) {
 				$filters[] = sprintf('drawbox=x=%d:y=%d:w=%d:h=%d:c=white:t=fill%s', $left, $top, $right - $left, self::ROWS, $enable);
 			}

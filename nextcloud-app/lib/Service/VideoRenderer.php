@@ -98,13 +98,20 @@ final class VideoRenderer {
 	/**
 	 * Start rendering $file, a video's master file, and return the entry name.
 	 *
+	 * With $range, only that part of the clip is stitched, whole frames from
+	 * the one starting at its start to the one ending at its end; the copy's
+	 * frame codes are still the clip's, so steadying needs nothing else, and
+	 * <name>.range says which part it holds.
+	 *
 	 * @param bool $gpu whether the GPU worker may stitch it, if it can
-	 * @return array{name: string, deadline: int, guards: bool, seam: string, duration: float, gpu: bool, steadied: bool}
-	 *         guards: whether lens guards were detected; seam: how the lenses hand over; duration: the clip's length
-	 *         in seconds; gpu: whether the worker is stitching it; steadied: whether that copy will come out steadied
+	 * @param array{start: float, end: float}|null $range seconds of the clip, or null for all of it
+	 * @return array{name: string, deadline: int, guards: bool, seam: string, duration: float, gpu: bool, steadied: bool, first: int}
+	 *         guards: whether lens guards were detected; seam: how the lenses hand over; duration: the copy's length
+	 *         in seconds; gpu: whether the worker is stitching it; steadied: whether that copy will come out steadied;
+	 *         first: the clip's frame number of the copy's first frame
 	 * @throws FormatError if the file can't be rendered; nothing is left running
 	 */
-	public function start(File $file, bool $gpu = true): array {
+	public function start(File $file, bool $gpu = true, ?array $range = null): array {
 		// Planning reads frames and builds tables for up to a minute of CPU,
 		// and this runs from cron, so at the lowest priority like the stitch.
 		// Not in a web server's process, which would stay niced for good.
@@ -125,6 +132,15 @@ final class VideoRenderer {
 		if (\count($inputs) === 1 && \count($streams) < 2) {
 			throw new FormatError('the video has one picture stream and no second lens file');
 		}
+		[$num, $den] = array_map('intval', explode('/', $probe['rate']));
+		$period = $den / $num;
+		$part = $range === null ? null : self::frames($range, $period, $probe['duration']);
+		// Before anything is written, so a copy in here is never read as the
+		// wrong part. The trim as asked, not its frames' times: the job compares
+		// it with the trim to tell whether the copy still matches (as a cut's).
+		$this->store->markRange($name, $part === null ? null : $range);
+		$first = $part[0] ?? 0;
+		$duration = $part === null ? (float)$probe['duration'] : $part[1] * $period;
 		$native = $streams[0]['width'];
 		$free = @disk_free_space($root);
 		if ($free !== false && $free < filesize($inputs[0]) + 2 * 1024 ** 3) {
@@ -153,15 +169,15 @@ final class VideoRenderer {
 		$rows = RemapTables::write($tables, $calibration, $lensSize, $width, $orientation, $model, $guards, $plan);
 
 		$bitrate = self::bitrate($width);
-		if ($gpu && $this->stitch->canStitch($inputs, $lenses)) {
+		if ($gpu && $this->stitch->canStitch($inputs, $lenses, $part !== null)) {
 			$track = $this->settings->flag('video_bake') ? $this->motion->track($file) : null;
 			try {
 				$this->stitch->start($name, $tables, $inputs, $lenses, $lensSize, $width, $bitrate, $probe, $track,
-					$this->motion->shutter($file, $orientation));
+					$this->motion->shutter($file, $orientation), $part === null ? null : [$first, $part[1], self::seekTo($first, $period)]);
 				VideoStore::removeDirectory($tables);
 
-				return ['name' => $name, 'deadline' => time() + max(3600, (int)(12 * $probe['duration'])), 'guards' => $guards,
-					'seam' => $seam, 'duration' => (float)$probe['duration'], 'gpu' => true, 'steadied' => $track !== null];
+				return ['name' => $name, 'deadline' => time() + max(3600, (int)(12 * $duration)), 'guards' => $guards,
+					'seam' => $seam, 'duration' => $duration, 'gpu' => true, 'steadied' => $track !== null, 'first' => $first];
 			} catch (FormatError $e) {
 				$this->logger->warning("golblick: stitching $name on the CPU: could not hand it to the GPU worker: " . $e->getMessage(), ['app' => 'golblick']);
 			}
@@ -174,6 +190,9 @@ final class VideoRenderer {
 		// Measurements in AGENT-NOTES.md, "Video spheres" (Pipeline).
 		$command = [$ffmpeg, '-nostdin', '-v', 'error', '-y'];
 		foreach ($inputs as $input) {
+			if ($part !== null) {
+				array_push($command, '-ss', self::seekTo($first, $period));
+			}
 			array_push($command, '-threads', '1', '-i', $input);
 		}
 		$table = [];
@@ -184,13 +203,21 @@ final class VideoRenderer {
 		$filter = sprintf('[%d:v:%d]scale=%d:%3$d:flags=area[l0];', $lenses[0][0], $lenses[0][1], $lensSize)
 			. sprintf('[%d:v:%d]scale=%d:%3$d:flags=area[l1];', $lenses[1][0], $lenses[1][1], $lensSize)
 			. self::twoBands($table, $width)
-			. '[blended]format=yuv420p,' . FrameCode::filter($width) . '[out]';
+			. '[blended]format=yuv420p,' . FrameCode::filter($width, $first)
+			// From a seek, the lenses' first frames land a fraction of a frame
+			// after 0, and the muxer fills the gap with a repeat of the first.
+			. ($part === null ? '' : ",setpts=N*$den/$num/TB")
+			. '[out]';
 		array_push($command,
 			'-filter_threads', '1', '-filter_complex', $filter, '-map', '[out]', '-map', '0:a:0?',
 			'-c:v', 'libx264', '-preset', 'veryfast', '-threads', '2', '-x264-params', 'sliced-threads=1:rc-lookahead=0',
 			'-b:v', (string)$bitrate,
 			'-maxrate', (string)(int)($bitrate * 1.5), '-bufsize', (string)(2 * $bitrate),
 			'-c:a', 'copy', '-movflags', '+faststart');
+		if ($part !== null) {
+			// The frame count makes the picture exact; the time stops the sound with it.
+			array_push($command, '-frames:v', (string)$part[1], '-t', sprintf('%.6f', $duration));
+		}
 		if ($probe['created'] !== null) {
 			array_push($command, '-metadata', 'creation_time=' . $probe['created']);
 		}
@@ -210,8 +237,34 @@ final class VideoRenderer {
 		exec('nohup sh -c ' . escapeshellarg($script) . ' > /dev/null 2>&1 < /dev/null &');
 
 		// Twelve times the clip's length, an hour at least: four cores run at about a fifth of real time.
-		return ['name' => $name, 'deadline' => time() + max(3600, (int)(12 * $probe['duration'])), 'guards' => $guards,
-			'seam' => $seam, 'duration' => (float)$probe['duration'], 'gpu' => false, 'steadied' => false];
+		return ['name' => $name, 'deadline' => time() + max(3600, (int)(12 * $duration)), 'guards' => $guards,
+			'seam' => $seam, 'duration' => $duration, 'gpu' => false, 'steadied' => false, 'first' => $first];
+	}
+
+	/**
+	 * $range as whole frames of a clip $duration seconds long: the first one
+	 * and how many, or null if none of it is in the clip. A trim's ends are
+	 * frame boundaries (the player sets them), so rounding only absorbs the
+	 * three decimals they're stored to.
+	 *
+	 * @param array{start: float, end: float} $range
+	 * @return array{int, int}|null
+	 */
+	public static function frames(array $range, float $period, float $duration): ?array {
+		$total = (int)floor($duration / $period + 0.001);
+		$first = max(0, (int)round($range['start'] / $period));
+		$last = min($total, (int)round($range['end'] / $period));
+
+		return $last > $first ? [$first, $last - $first] : null;
+	}
+
+	/**
+	 * Where to seek the lenses to start on frame $first: half a frame before
+	 * it, so the seek, which decodes up to the time asked for, keeps that frame
+	 * and none before it (the same as `golblick render --start`).
+	 */
+	private static function seekTo(int $first, float $period): string {
+		return sprintf('%.6f', max(0.0, ($first - 0.5) * $period));
 	}
 
 	/**
@@ -430,16 +483,19 @@ final class VideoRenderer {
 	 * An existing copy of the same name is replaced, and its old renders
 	 * dropped from its versions (dropVersions()): it's an older render of the
 	 * same clip. Left where it was, still playable from Files, if the folder
-	 * can't take it. $user is who the job opened $master as.
+	 * can't take it. $user is who the job opened $master as. A copy of part
+	 * of the clip (VideoStore::rangeOf) is recorded as cut to that part.
 	 *
 	 * @throws FormatError
 	 */
 	public function publish(File $master, string $name, ?IUser $user = null): void {
 		$path = $this->store->root() . "/$name.mp4";
+		$range = $this->store->rangeOf($name);
 		$this->putBeside($master, $path, $user);
-		$this->store->markTrimmed($name, null);
+		$this->store->markTrimmed($name, $range);
 		$this->store->markBeside($name);
 		@unlink($path);
+		$this->store->markRange($name, null);
 	}
 
 	/**

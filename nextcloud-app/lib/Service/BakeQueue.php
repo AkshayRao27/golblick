@@ -57,12 +57,16 @@ final class BakeQueue {
 	}
 
 	/**
-	 * Ask the worker to bake the finished copy $name of $clip. False, with
-	 * nothing written, when there's no live worker or no track for the clip.
+	 * Ask the worker to bake the finished copy $name of $clip, whose first
+	 * frame is the clip's frame $first. False, with nothing written, when
+	 * there's no live worker, it's too old to bake part of a clip, or there's
+	 * no track for the clip.
 	 */
-	public function start(string $name, File $clip, int $width): bool {
+	public function start(string $name, File $clip, int $width, int $first = 0): bool {
 		$root = $this->store->root();
-		if ($root === null || !($this->worker()['alive'] ?? false) || !is_file("$root/$name.mp4")) {
+		$worker = $this->worker();
+		if ($root === null || !($worker['alive'] ?? false) || !is_file("$root/$name.mp4")
+			|| ($first > 0 && ($worker['version'] ?? 0) < StitchQueue::PART_VERSION)) {
 			return false;
 		}
 		$track = $this->motion->track($clip);
@@ -77,7 +81,7 @@ final class BakeQueue {
 		}
 		$rows = intdiv($track['frames'] + self::COLUMNS - 1, self::COLUMNS);
 		if (file_put_contents("$dir/track.raw", self::trackImage($track, $rows)) === false
-			|| file_put_contents("$dir/job", "rows=$rows\nbitrate=" . VideoRenderer::bitrate($width) . "\n") === false
+			|| file_put_contents("$dir/job", "rows=$rows\nbitrate=" . VideoRenderer::bitrate($width) . "\nfirst=$first\n") === false
 			|| !touch("$dir/ready")) {
 			VideoStore::removeDirectory($dir);
 			throw new FormatError('could not write the bake job');

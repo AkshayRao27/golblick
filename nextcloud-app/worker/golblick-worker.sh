@@ -21,10 +21,12 @@
 # `ready` last. The worker writes `stitched.mp4` or `baked.mp4`, `log` and
 # finally `status` (ffmpeg's exit code) into the folder; the app's render job
 # takes it from there. `worker.json` is a heartbeat the app reads to know a
-# worker is there and what it can do.
+# worker is there and what it can do. Since version 5 a job may cover part of
+# a clip: `first` is the clip's frame number of the copy's first frame, which
+# the kernels add to theirs for the frame code and the steadying.
 
 set -u
-VERSION=4
+VERSION=5
 JOBS=${1:?usage: golblick-worker.sh JOBS_DIR [DATA_DIR]}
 DATA=${2:-/data}
 KERNEL="$(cd "$(dirname "$0")" && pwd)/steady.cl"
@@ -82,8 +84,9 @@ field() {   # field PROBE KEY [PATTERN]
 
 bake() {
 	local dir=$1 name=${1%.bake}
-	local rows bitrate source frames rate
+	local rows bitrate source frames rate first
 	rows=$(value "$dir/job" rows)
+	first=$(value "$dir/job" first); first=${first:-0}
 	bitrate=$(value "$dir/job" bitrate)
 	source=$(probe "$name.mp4")
 	frames=$(field "$source" nb_read_packets)
@@ -94,10 +97,11 @@ bake() {
 		return
 	fi
 	touch "$dir/running"
+	printf '#define FIRST %d\n' "$first" | cat - "$KERNEL" > "$dir/steady.cl"
 	nice -n 19 ffmpeg -nostdin -v error -y -init_hw_device opencl=ocl -filter_hw_device ocl \
 		-threads 2 -i "$name.mp4" \
 		-f rawvideo -pixel_format gray16le -video_size "4096x$((4 * rows))" -framerate "$rate" -stream_loop -1 -i "$dir/track.raw" \
-		-filter_complex "[0:v]format=rgba,hwupload[v];[1:v]hwupload[t];[v][t]program_opencl=source=$KERNEL:kernel=steady:inputs=2,hwdownload,format=rgba,format=yuv420p[out]" \
+		-filter_complex "[0:v]format=rgba,hwupload[v];[1:v]hwupload[t];[v][t]program_opencl=source=$dir/steady.cl:kernel=steady:inputs=2,hwdownload,format=rgba,format=yuv420p[out]" \
 		-map '[out]' -map '0:a:0?' -frames:v "$frames" "${encoder[@]}" \
 		-b:v "$bitrate" -maxrate "$((bitrate * 3 / 2))" -bufsize "$((bitrate * 2))" \
 		-c:a copy -map_metadata 0 -movflags +faststart -f mp4 "$dir/baked.mp4" > "$dir/log" 2>&1
@@ -147,6 +151,10 @@ stitch() {
 	# lens 1 first; a job from before the app said so was made for "0 1".
 	local streams
 	streams=$(text "$dir/job" streams '[01] [01]'); streams=${streams:-0 1}
+	# Optional: part of the clip only, from frame `first`, `frames` long, the lenses sought to `seek`.
+	local first frames seek
+	first=$(value "$dir/job" first); frames=$(value "$dir/job" frames); seek=$(text "$dir/job" seek '[0-9][0-9.]*')
+	[ -n "$first" ] && [ -n "$frames" ] && [ -n "$seek" ] || { first=0; frames=; seek=; }
 	local inputs=()
 	while IFS= read -r path; do
 		# Only files under the data directory, named the way the app names them.
@@ -160,13 +168,15 @@ stitch() {
 		return
 	fi
 	touch "$dir/running"
-	printf '#define WIDTH %d\n#define MARK %d\n#define SAMPLES %d\n' "$width" "$mark" "$samples" | cat - "$STITCH_KERNEL" > "$dir/stitch.cl"
+	printf '#define WIDTH %d\n#define MARK %d\n#define SAMPLES %d\n#define FIRST %d\n' "$width" "$mark" "$samples" "$first" \
+		| cat - "$STITCH_KERNEL" > "$dir/stitch.cl"
 
 	# ffmpeg negotiates colour range and space across a filter's inputs and
 	# can't convert frames on the GPU, so every input to the kernel carries
 	# the lenses' own tags.
 	local tag="setparams=range=$range:colorspace=$matrix:color_primaries=$matrix:color_trc=$matrix"
 	local decode=(-threads 1 -hwaccel cuda -hwaccel_device cu -hwaccel_output_format cuda)
+	[ -n "$seek" ] && decode+=(-ss "$seek")
 	local args=() a b
 	if [ "${#inputs[@]}" = 2 ]; then
 		args=("${decode[@]}" -i "${inputs[0]}" "${decode[@]}" -i "${inputs[1]}"); a='[0:v:0]'; b='[1:v:0]'
@@ -191,14 +201,16 @@ stitch() {
 	f+="${kernel}program_opencl=source=$dir/stitch.cl:kernel=stitch:inputs=$((${#static[@]} + 4)):size=${width}x$((width / 2)),"
 	f+="hwdownload,format=nv12,settb=AVTB,setpts=N*${rate#*/}/${rate%/*}/TB[out]"
 
-	local meta=()
+	local meta=() limit=()
 	[ -n "$created" ] && meta=(-metadata "creation_time=$created")
-	# No frame limit: the static inputs repeat, so the graph ends with the lenses.
+	# The frame count makes the picture exact; the time stops the sound with it.
+	[ -n "$frames" ] && limit=(-frames:v "$frames" -t "$duration")
+	# Otherwise no limit: the static inputs repeat, so the graph ends with the lenses.
 	nice -n 19 ffmpeg -nostdin -v error -y -filter_threads 1 -init_hw_device cuda=cu -init_hw_device opencl=ocl -filter_hw_device ocl \
 		"${args[@]}" -filter_complex "$f" -map '[out]' -map '0:a:0?' -r "$rate" \
 		"${encoder[@]}" -b:v "$bitrate" -maxrate "$((bitrate * 3 / 2))" -bufsize "$((bitrate * 2))" \
 		-color_range "$range" -colorspace "$matrix" -color_primaries "$matrix" -color_trc "$matrix" \
-		-c:a copy "${meta[@]}" -movflags +faststart -progress "$dir/progress" -stats_period 5 -f mp4 "$dir/stitched.mp4" > "$dir/log" 2>&1
+		-c:a copy "${meta[@]}" "${limit[@]}" -movflags +faststart -progress "$dir/progress" -stats_period 5 -f mp4 "$dir/stitched.mp4" > "$dir/log" 2>&1
 	local code=$?
 	if [ "$code" = 0 ] && ! awk -v a="$(field "$(probe "$dir/stitched.mp4")" duration '[0-9.]*')" -v b="$duration" \
 		'BEGIN { exit !(a != "" && a - b < 1 && b - a < 1) }'; then
