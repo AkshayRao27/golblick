@@ -34,6 +34,8 @@ export type Info = {
   sphere: boolean; etag: string | null; path?: string | null; video?: boolean; videoEtag?: string | null;
   /** Where it opens (lib/Service/ViewStore.php), and whether this user may change that, and a clip's trim. */
   view?: OpeningView; canSetView?: boolean; trim?: Trim | null;
+  /** The part of the clip the copy being played holds, when it was cut to a trim; null for all of it. */
+  copy?: Trim | null;
 };
 type OpeningView = { longitude: number; latitude: number; fov: number | null; chosen: boolean };
 const infoCache = new Map<number, Promise<Info>>();
@@ -339,11 +341,15 @@ export async function openSphere(fileId: number, etag: string, name = '', isVide
     player.preload = 'auto';
     player.src = videoUrl(fileId, answer.videoEtag);
     let period: number | null = null;
+    // A copy cut to a trim starts at the trim's start: the controls work in its time, the server in the clip's.
+    const cut = answer.copy ?? null;
+    const shift = (trim: Trim | null, by: number): Trim | null => trim && { start: trim.start + by, end: trim.end + by };
     const made = videoControls(player, () => view?.redraw(), {
-      trim: answer.trim ?? null,
+      trim: shift(answer.trim ?? null, -(cut?.start ?? 0)),
       // NTSC's 29.97 until the steadying track says otherwise; the cameras record at it.
       period: () => period ?? 1001 / 30000,
-      save: answer.canSetView ? (trim) => saveTrim(fileId, trim) : null,
+      cut: cut !== null,
+      save: answer.canSetView ? (trim) => saveTrim(fileId, shift(trim, cut?.start ?? 0)) : null,
       say: (text, seconds = 3) => tell(status, overlay, text, seconds),
     });
     controls = made;
@@ -750,9 +756,12 @@ const tenths = (t: number) => {
 /**
  * What the video controls need for trimming: the trim kept now, the time
  * between frames, and how to save a trim, or null where this user can't.
+ * `cut` is set when the copy being played was cut to a trim, so it has none
+ * of the rest of the clip to show.
  */
 type Trimming = {
   trim: Trim | null;
+  cut: boolean;
   period: () => number;
   save: ((trim: Trim | null) => Promise<void>) | null;
   say: (text: string, seconds?: number) => void;
@@ -970,7 +979,8 @@ function videoControls(video: HTMLVideoElement, redraw: () => void, trimming: Tr
       const trim = first > 0 || last < n - 1 ? { start: first * period(), end: (last + 1) * period() } : null;
       kept = trim;
       trimming.save(trim).then(() => {
-        if (trim === null) trimming.say('Trim cleared: the whole video will play.');
+        if (trim === null && trimming.cut) trimming.say('Trim cleared: the whole video will play once its stitched copy has been made again.', 5);
+        else if (trim === null) trimming.say('Trim cleared: the whole video will play.');
         else {
           trimming.say(`Trim data saved: the video will now play from ${tenths(trim.start)} to ${tenths(trim.end)} of ${tenths(n * period())}. The video file itself has not been modified.`, 5);
         }

@@ -8,6 +8,7 @@ declare(strict_types=1);
 
 namespace OCA\Golblick\Controller;
 
+use OCA\Golblick\BackgroundJob\VideoRender;
 use OCA\Golblick\Service\CameraReport;
 use OCA\Golblick\Service\MotionStore;
 use OCA\Golblick\Http\RangeFileResponse;
@@ -45,6 +46,7 @@ final class SphereController extends Controller {
 		private VideoStore $videos,
 		private MotionStore $motion,
 		private ViewStore $views,
+		private VideoRender $videoJob,
 	) {
 		parent::__construct($appName, $request);
 	}
@@ -65,6 +67,7 @@ final class SphereController extends Controller {
 			$answer['canSetView'] = $subject[0]->isUpdateable();
 			if ($subject[1]) {
 				$answer['trim'] = $this->views->trim($subject[0]);
+				$answer['copy'] = $this->videos->cutOf($file);
 			}
 		}
 
@@ -115,6 +118,7 @@ final class SphereController extends Controller {
 	/**
 	 * Play only $start to $end of this clip, in seconds (ViewStore::trim), on
 	 * every file of it. Anyone who can change the clip can, as with its view.
+	 * The copy saved next to it is cut to match by the stitching job.
 	 */
 	#[NoAdminRequired]
 	#[FrontpageRoute(verb: 'PUT', url: '/sphere/{fileId}/trim', requirements: ['fileId' => '\d+'])]
@@ -128,6 +132,7 @@ final class SphereController extends Controller {
 		} catch (\InvalidArgumentException $e) {
 			return new JSONResponse(['error' => $e->getMessage()], Http::STATUS_BAD_REQUEST);
 		}
+		$this->videoJob->queueCut($clip->getId());
 
 		return new JSONResponse(['trim' => $this->views->trim($clip)]);
 	}
@@ -141,6 +146,7 @@ final class SphereController extends Controller {
 			return $clip;
 		}
 		$this->views->clearTrim($clip);
+		$this->videoJob->queueCut($clip->getId());
 
 		return new JSONResponse(['trim' => null]);
 	}

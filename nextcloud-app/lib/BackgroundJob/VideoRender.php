@@ -16,6 +16,7 @@ use OCA\Golblick\Service\Settings;
 use OCA\Golblick\Service\StitchQueue;
 use OCA\Golblick\Service\VideoRenderer;
 use OCA\Golblick\Service\VideoStore;
+use OCA\Golblick\Service\ViewStore;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\BackgroundJob\TimedJob;
 use OCP\DB\QueryBuilder\IQueryBuilder;
@@ -50,6 +51,10 @@ use Psr\Log\LoggerInterface;
  * whole job. Whatever is running when the hours end is still finished and
  * collected; its copy waits in the app's data until they come round again.
  *
+ * A trimmed clip's copy next to it is cut to the trim, one clip per run, in
+ * the same slot: the full copy stays in the app's data so the trim can
+ * change, and a clip whose full copy is gone is stitched again (cutOne()).
+ *
  * Only clips' first files: a OneR or X3 clip's _00_ file (its _10_ partner
  * is read alongside it), and an X5's only file. Proxies (LRV_) are skipped.
  * Files are opened through a user who has them mounted, as Prerender does.
@@ -62,6 +67,7 @@ final class VideoRender extends TimedJob {
 		private Settings $settings,
 		private VideoStore $store,
 		private VideoRenderer $renderer,
+		private ViewStore $views,
 		private BakeQueue $bake,
 		private StitchQueue $stitch,
 		private IAppConfig $appConfig,
@@ -156,6 +162,9 @@ final class VideoRender extends TimedJob {
 
 	/** Returns whether the slot is free now. */
 	private function collect(array $current): bool {
+		if (($current['phase'] ?? 'render') === 'cut') {
+			return $this->collectCut($current);
+		}
 		if (($current['phase'] ?? 'render') === 'bake') {
 			return $this->collectBake($current);
 		}
@@ -306,6 +315,10 @@ final class VideoRender extends TimedJob {
 		if ($file === null) {
 			return;
 		}
+		if ($this->views->trim($file) !== null) {
+			$this->queueCut($fileId);
+			return;
+		}
 		try {
 			$this->renderer->publish($file, $name, $user);
 		} catch (FormatError $e) {
@@ -328,6 +341,10 @@ final class VideoRender extends TimedJob {
 			if (str_ends_with($name, '.part') || !preg_match('/^(\d+)-/', $name, $m)) {
 				continue;
 			}
+			// A trimmed clip's full copy, kept in here next to its cut one.
+			if ($this->store->isBeside($name)) {
+				continue;
+			}
 			$file = $this->open((int)$m[1]);
 			if ($file === null || VideoStore::nameFor($file->getId(), $file->getEtag(), $width) !== $name) {
 				continue;
@@ -341,6 +358,9 @@ final class VideoRender extends TimedJob {
 	}
 
 	private function startNext(): void {
+		if ($this->cutOne()) {
+			return;
+		}
 		$this->moveOneBeside();
 		$finished = $this->store->finishedNames();
 		$failed = $this->failed();
@@ -385,6 +405,137 @@ final class VideoRender extends TimedJob {
 			return;
 		}
 		$this->note('Nothing left to stitch.' . $this->skipped($unopened));
+	}
+
+	/** Have $fileId's copy next to it brought into line with its trim, on a coming run. */
+	public function queueCut(int $fileId): void {
+		$queue = $this->cutQueue();
+		if (!\in_array($fileId, $queue, true)) {
+			$queue[] = $fileId;
+			$this->appConfig->setValueString(Application::APP_ID, 'video_cut', json_encode($queue));
+		}
+	}
+
+	/** @return list<int> */
+	private function cutQueue(): array {
+		$queue = json_decode($this->appConfig->getValueString(Application::APP_ID, 'video_cut', '[]'), true);
+
+		return \is_array($queue) ? array_values(array_filter($queue, 'is_int')) : [];
+	}
+
+	/**
+	 * Bring the first queued clip's copy next to it into line with its trim:
+	 * cut it from the full copy, or put the full copy back once the trim is
+	 * cleared. Returns whether a cut was started, which takes the slot.
+	 */
+	private function cutOne(): bool {
+		$queue = $this->cutQueue();
+		if ($queue === []) {
+			return false;
+		}
+		$fileId = array_shift($queue);
+		$this->appConfig->setValueString(Application::APP_ID, 'video_cut', json_encode($queue));
+		$file = $this->settings->flag('video_beside') ? $this->open($fileId, $user) : null;
+		$root = $this->store->root();
+		if ($file === null || $root === null) {
+			return false;
+		}
+		$name = $this->store->nameOf($file);
+		$full = "$root/$name.mp4";
+		if (!$this->store->isBeside($name) && !is_file($full)) {
+			return false;   // not stitched at this size yet; besideClip() queues it again when it is
+		}
+		$trim = $this->views->trim($file);
+		$cut = $this->store->trimmedOf($name);
+		try {
+			if ($trim === null) {
+				if (is_file($full)) {
+					$this->renderer->publish($file, $name, $user);
+					$this->note('Put the whole of ' . $file->getName() . ' back next to it.');
+				} elseif ($cut !== null) {
+					$this->stitchAgain($file, 'its trim was cleared and its full copy is gone');
+				}
+				return false;
+			}
+			if ($cut !== null && self::sameTrim($cut, $trim)) {
+				return false;
+			}
+			$offset = 0.0;
+			if (!is_file($full)) {
+				$beside = VideoStore::beside($file);
+				$local = $beside === null ? null : VideoStore::localPath($beside);
+				if ($local !== null && $cut === null) {
+					// The copy next to the clip is still whole: keep it in here before cutting it.
+					if (!@copy($local, "$full.part") || !@rename("$full.part", $full)) {
+						@unlink("$full.part");
+						throw new FormatError('could not keep the full copy in the app\'s data');
+					}
+				} elseif ($local !== null && $trim['start'] >= $cut['start'] && $trim['end'] <= $cut['end']) {
+					$full = $local;
+					$offset = $cut['start'];
+				} else {
+					$this->stitchAgain($file, 'its full copy is gone');
+					return false;
+				}
+			}
+			$this->renderer->startCut($name, $full, $offset, $trim);
+		} catch (FormatError $e) {
+			$this->logger->warning('golblick: could not cut ' . $file->getName() . ' to its trim: ' . $e->getMessage(), ['app' => 'golblick']);
+			return false;
+		}
+		$length = $trim['end'] - $trim['start'];
+		$this->appConfig->setValueString(Application::APP_ID, 'video_current', json_encode([
+			'phase' => 'cut', 'fileid' => $fileId, 'name' => $name, 'trim' => $trim,
+			// As a render, twelve times as long as the video, and at least half an hour.
+			'deadline' => time() + max(1800, (int)(12 * $length)), 'started' => time(),
+			'clip' => $file->getName(), 'duration' => $length,
+		]));
+		$this->note('Cutting the copy of ' . $file->getName() . ' to its trim.');
+
+		return true;
+	}
+
+	/** @param array{start: float, end: float} $a @param array{start: float, end: float} $b */
+	private static function sameTrim(array $a, array $b): bool {
+		return abs($a['start'] - $b['start']) < 0.0005 && abs($a['end'] - $b['end']) < 0.0005;
+	}
+
+	/** Forget $file's copy next to it, so the job stitches the clip again; that copy stays until the new one replaces it. */
+	private function stitchAgain(File $file, string $why): void {
+		$this->store->dropMarkers($file->getId());
+		$this->logger->info('golblick: will stitch ' . $file->getName() . " again: $why", ['app' => 'golblick']);
+	}
+
+	private function collectCut(array $current): bool {
+		$name = $current['name'];
+		$work = VideoRenderer::cutName($name);
+		$status = $this->renderer->status($work);
+		if ($status['state'] === 'running') {
+			if (time() <= $current['deadline']) {
+				return false;
+			}
+			$status = ['state' => 'failed', 'detail' => 'took longer than its time limit'];
+		}
+		$file = $status['state'] === 'done' ? $this->open($current['fileid'], $user) : null;
+		if ($file !== null) {
+			try {
+				$this->renderer->publishCut($file, $name, $current['trim'], $user);
+				$this->logger->info("golblick: cut the copy of $name to its trim", ['app' => 'golblick']);
+				$now = $this->views->trim($file);
+				if ($now === null || !self::sameTrim($now, $current['trim'])) {
+					$this->queueCut($current['fileid']);   // the trim changed while it was being cut
+				}
+			} catch (FormatError $e) {
+				$status = ['state' => 'failed', 'detail' => $e->getMessage()];
+			}
+		}
+		if ($status['state'] !== 'done' || $file === null) {
+			$this->renderer->abandon($work);
+			$this->logger->warning("golblick: could not cut the copy of $name to its trim: " . ($status['detail'] ?: 'the clip could not be opened'), ['app' => 'golblick']);
+		}
+		$this->appConfig->deleteKey(Application::APP_ID, 'video_current');
+
+		return true;
 	}
 
 	/** The clips this run passed over because no user could open them, logged once while it lasts. */

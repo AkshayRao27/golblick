@@ -37,7 +37,7 @@ type Status = {
     hours: { zone: string; now: string; open: boolean };
     cache: { files: number; bytes: number; current: number };
     rendering: {
-      fileid: number; started: number | null; baking: boolean; gpu: boolean;
+      fileid: number; started: number | null; baking: boolean; gpu: boolean; cutting?: boolean;
       clip: string | null; duration: number | null; done: number | null;
     } | null;
     queue: { clips: number; bytes: number };
@@ -117,7 +117,9 @@ function renderingLine(r: NonNullable<Status['videos']['rendering']>): string {
   const name = r.clip ? `${r.clip}` : 'One video';
   if (r.baking) return ` ${name} is being steadied on the GPU now.`;
   const since = r.started ? new Date(r.started * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null;
-  let line = ` ${name} is being stitched${r.gpu ? ' on the GPU' : ''} now${since ? `, since ${since}` : ''}`;
+  let line = r.cutting
+    ? ` The copy of ${name} is being cut to its trim now${since ? `, since ${since}` : ''}`
+    : ` ${name} is being stitched${r.gpu ? ' on the GPU' : ''} now${since ? `, since ${since}` : ''}`;
   if (r.done !== null && r.duration && r.started) {
     const elapsed = Date.now() / 1000 - r.started;
     const pace = r.done / elapsed;

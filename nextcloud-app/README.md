@@ -124,7 +124,9 @@ To turn each frame by the right amount in every browser, each stitched copy carr
 
 ### Trimming
 
-To play only part of a clip, choose **Trim** from the **⋮** menu in the sphere player. The controls then show the whole clip with a handle at each end of the part to keep. Drag the handles, or press I at the first frame you want and O at the last; the button after the track picks the whole clip again. ✓ or Enter saves the trim, and ✕ or Esc leaves it as it was. From then on the player starts at the trim's first frame and stops at its last, for everyone who opens the clip, on share links too. Only someone who can change the clip can trim it. The trim is kept in the app's data, like the opening view: the clip and its stitched copy stay whole, so a copy saved next to the clip still plays in full in Memories and other players.
+To play only part of a clip, choose **Trim** from the **⋮** menu in the sphere player. The controls then show the whole clip with a handle at each end of the part to keep. Drag the handles, or press I at the first frame you want and O at the last; the button after the track picks the whole clip again. ✓ or Enter saves the trim, and ✕ or Esc leaves it as it was. From then on the player starts at the trim's first frame and stops at its last, for everyone who opens the clip, on share links too. Only someone who can change the clip can trim it. The trim is kept in the app's data, like the opening view, and the clip itself is never changed.
+
+With **Save each stitched copy next to its clip** on, the stitching job cuts the copy next to the clip to the trim, within the stitching hours, so Memories and other players show only the part kept. The full copy stays in the app's data, so the trim can still be changed or cleared: the copy is cut again, or put back whole. Clearing the video cache removes those full copies; after that a trim can only be narrowed in the player, and clearing it stitches the clip again.
 
 ### In Memories
 

@@ -332,6 +332,97 @@ final class VideoRenderer {
 		$this->store->dropOthers($fileId, $name);
 	}
 
+	/** Work files of a cut have this name: $name.cutting.part.mp4, .pid, .status, and so on. */
+	public static function cutName(string $name): string {
+		return "$name.cutting";
+	}
+
+	/**
+	 * Start cutting $trim (seconds of the clip) out of the stitched copy at
+	 * $source, which starts $offset seconds into the clip, detached as a
+	 * render is; status(cutName($name)) follows it. Re-encoded at the
+	 * copy's bitrate rather than stream-copied, so it starts on the trim's
+	 * first frame and not on the keyframe before it, up to 8 s earlier.
+	 * Seeking the input first skips decoding everything before that
+	 * keyframe; the trim filters then cut on half-frame boundaries of the
+	 * copy's own timestamps, kept by -copyts. The frame codes in the picture
+	 * stay the clip's, so steadying needs no change.
+	 *
+	 * @param array{start: float, end: float} $trim
+	 * @throws FormatError
+	 */
+	public function startCut(string $name, string $source, float $offset, array $trim): void {
+		$ffmpeg = $this->decoder->binary();
+		$root = $this->store->root();
+		if ($ffmpeg === null || $root === null) {
+			throw new FormatError('ffmpeg or a local data directory is missing');
+		}
+		$ffprobe = \dirname($ffmpeg) . '/ffprobe';
+		$out = [];
+		exec(implode(' ', array_map('escapeshellarg', [$ffprobe, '-v', 'error',
+			'-show_entries', 'stream=codec_type,r_frame_rate,bit_rate,width:format_tags=creation_time', '-of', 'json', $source])), $out, $code);
+		$info = json_decode(implode("\n", $out), true);
+		if ($code !== 0 || !\is_array($info) || empty($info['streams'])) {
+			throw new FormatError('ffprobe could not read the stitched copy');
+		}
+		$video = $audio = null;
+		foreach ($info['streams'] as $stream) {
+			if (($stream['codec_type'] ?? '') === 'video') {
+				$video ??= $stream;
+			} elseif (($stream['codec_type'] ?? '') === 'audio') {
+				$audio ??= $stream;
+			}
+		}
+		if ($video === null || !preg_match('#^([1-9]\d*)/([1-9]\d*)$#', (string)($video['r_frame_rate'] ?? ''), $rate)) {
+			throw new FormatError('the stitched copy has no video stream with a frame rate');
+		}
+		$half = (int)$rate[2] / (int)$rate[1] / 2;
+		$from = max(0.0, $trim['start'] - $offset - $half);
+		$to = $trim['end'] - $offset - $half;
+		$bitrate = self::bitrate((int)$video['width']);
+		$time = static fn (float $t): string => sprintf('%.6f', $t);
+
+		$filter = "[0:v]trim=start={$time($from)}:end={$time($to)},setpts=PTS-STARTPTS[v]";
+		$map = ['-map', '[v]'];
+		if ($audio !== null) {
+			$filter .= ";[0:a]atrim=start={$time(max(0.0, $trim['start'] - $offset))}:end={$time($trim['end'] - $offset)},asetpts=PTS-STARTPTS[a]";
+			array_push($map, '-map', '[a]', '-c:a', 'aac', '-b:a', (string)max(64000, (int)($audio['bit_rate'] ?? 128000)));
+		}
+		$base = "$root/" . self::cutName($name);
+		$command = [$ffmpeg, '-nostdin', '-v', 'error', '-y', '-threads', '2', '-ss', $time($from), '-copyts', '-i', $source,
+			'-filter_threads', '1', '-filter_complex', $filter, ...$map,
+			'-c:v', 'libx264', '-preset', 'veryfast', '-threads', '2', '-x264-params', 'sliced-threads=1:rc-lookahead=0',
+			'-b:v', (string)$bitrate, '-maxrate', (string)(int)($bitrate * 1.5), '-bufsize', (string)(2 * $bitrate),
+			'-movflags', '+faststart'];
+		$created = $info['format']['tags']['creation_time'] ?? null;
+		if (\is_string($created) && preg_match('/^\d{4}-\d\d-\d\dT[\d:.]+Z?$/', $created)) {
+			array_push($command, '-metadata', "creation_time=$created");
+		}
+		array_push($command, '-progress', "$base.progress", '-stats_period', '5', '-f', 'mp4', "$base.part.mp4");
+
+		$quoted = implode(' ', array_map('escapeshellarg', $command));
+		$shell = escapeshellarg($base);
+		$script = "nice -n 19 $quoted > $shell.log 2>&1 & echo \$! > $shell.pid; wait \$!; echo \$? > $shell.status";
+		@unlink("$base.status");
+		exec('nohup sh -c ' . escapeshellarg($script) . ' > /dev/null 2>&1 < /dev/null &');
+	}
+
+	/**
+	 * Put a finished cut next to $master in place of what's there, and record
+	 * the trim it was cut to. The full copy stays in the app's data.
+	 *
+	 * @param array{start: float, end: float} $trim
+	 * @throws FormatError
+	 */
+	public function publishCut(File $master, string $name, array $trim, ?IUser $user = null): void {
+		$cut = $this->store->root() . '/' . self::cutName($name);
+		SphericalTag::add("$cut.part.mp4");
+		$this->putBeside($master, "$cut.part.mp4", $user);
+		$this->store->markTrimmed($name, $trim);
+		$this->store->markBeside($name);
+		$this->cleanUp(self::cutName($name), true);
+	}
+
 	/**
 	 * Move the finished copy $name of $master out of the app's data and into
 	 * the clip's folder, as an ordinary file (VideoStore::BESIDE), through the
@@ -345,6 +436,19 @@ final class VideoRenderer {
 	 */
 	public function publish(File $master, string $name, ?IUser $user = null): void {
 		$path = $this->store->root() . "/$name.mp4";
+		$this->putBeside($master, $path, $user);
+		$this->store->markTrimmed($name, null);
+		$this->store->markBeside($name);
+		@unlink($path);
+	}
+
+	/**
+	 * Write the video at $path next to $master as VideoStore::BESIDE, replacing
+	 * an older one and its versions (publish()).
+	 *
+	 * @throws FormatError
+	 */
+	private function putBeside(File $master, string $path, ?IUser $user): void {
 		$source = @fopen($path, 'rb');
 		if ($source === false) {
 			throw new FormatError('the stitched copy is missing');
@@ -371,8 +475,6 @@ final class VideoRenderer {
 				fclose($source);
 			}
 		}
-		$this->store->markBeside($name);
-		@unlink($path);
 	}
 
 	/**

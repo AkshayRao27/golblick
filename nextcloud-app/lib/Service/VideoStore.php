@@ -33,7 +33,9 @@ use OCP\IConfig;
  * the clip's own folder as <clip>.360.mp4 (BESIDE), an ordinary file that
  * Memories and every other app can see, and an empty <name>.beside marker is
  * left here so the job knows that clip is done -- and doesn't make it again
- * if someone deletes the copy.
+ * if someone deletes the copy. A trimmed clip's copy there is cut to its trim
+ * (VideoRenderer::startCut) and the full one stays in here, so the trim can
+ * change; <name>.trimmed holds the trim it was cut to.
  */
 final class VideoStore {
 	public function __construct(
@@ -135,6 +137,67 @@ final class VideoStore {
 		}
 
 		return self::isSphericalVideo($file) ? self::localPath($file) : null;
+	}
+
+	/**
+	 * The trim the copy next to the clip was cut to, or null if it's the
+	 * whole clip (or there's none).
+	 *
+	 * @return array{start: float, end: float}|null
+	 */
+	public function trimmedOf(string $name): ?array {
+		$data = json_decode((string)@file_get_contents($this->root() . "/$name.trimmed"), true);
+		if (!\is_array($data) || !is_numeric($data['start'] ?? null) || !is_numeric($data['end'] ?? null)) {
+			return null;
+		}
+
+		return ['start' => (float)$data['start'], 'end' => (float)$data['end']];
+	}
+
+	/** @param array{start: float, end: float}|null $trim */
+	public function markTrimmed(string $name, ?array $trim): void {
+		$root = $this->root();
+		if ($root === null) {
+			return;
+		}
+		if ($trim === null) {
+			@unlink("$root/$name.trimmed");
+		} else {
+			@file_put_contents("$root/$name.trimmed", json_encode(['start' => $trim['start'], 'end' => $trim['end']]));
+		}
+	}
+
+	/**
+	 * The part of the clip the copy playable() serves for $file holds, in
+	 * seconds of the clip, when that copy is one cut to a trim: the copy next
+	 * to the clip, played from Files once its full copy is gone, or opened
+	 * itself. Null when it holds the whole clip.
+	 *
+	 * @return array{start: float, end: float}|null
+	 */
+	public function cutOf(File $file): ?array {
+		$isClip = strcasecmp($file->getExtension(), 'insv') === 0;
+		$master = $isClip ? self::master($file) : MotionStore::clipFor($file);
+		if ($master === null) {
+			return null;
+		}
+		if ($isClip) {
+			$path = $this->ready($master);
+			if ($path === null || \dirname($path) === $this->root()) {
+				return null;
+			}
+		} elseif (self::beside($master)?->getId() !== $file->getId()) {
+			return null;
+		}
+
+		return $this->trimmedOf($this->nameOf($master));
+	}
+
+	/** Whether $name's copy has been saved next to its clip (its full copy may still be in here too). */
+	public function isBeside(string $name): bool {
+		$root = $this->root();
+
+		return $root !== null && is_file("$root/$name.beside");
 	}
 
 	/** Record that the copy called $name now lives next to its clip. */
@@ -302,7 +365,7 @@ final class VideoStore {
 			// Keep the GPU worker's heartbeat: without it the settings page
 			// says no worker has been seen.
 			if (($keep !== null && str_starts_with(basename($path), $keep . '.')) || str_ends_with($path, '.beside')
-				|| basename($path) === 'worker.json'
+				|| str_ends_with($path, '.trimmed') || basename($path) === 'worker.json'
 				|| (str_ends_with($path, '.shutter') && is_file(substr($path, 0, -\strlen('.shutter')) . '.beside'))) {
 				continue;
 			}
@@ -334,6 +397,11 @@ final class VideoStore {
 				@unlink($path);
 			}
 		}
+		foreach (glob(($this->root() ?? '/nonexistent') . "/$fileId-*.trimmed") ?: [] as $path) {
+			if (basename($path, '.trimmed') !== $keep) {
+				@unlink($path);
+			}
+		}
 	}
 
 	/** How many copies are marked as saved next to their clips. */
@@ -344,8 +412,13 @@ final class VideoStore {
 	/** Forgets that $fileId's copy was saved next to it, so it's made again. */
 	public function dropMarkers(int $fileId): void {
 		foreach (glob(($this->root() ?? '/nonexistent') . "/$fileId-*.beside") ?: [] as $path) {
+			$base = substr($path, 0, -\strlen('.beside'));
 			@unlink($path);
-			@unlink(substr($path, 0, -\strlen('.beside')) . '.shutter');
+			@unlink("$base.trimmed");
+			// A trimmed clip's full copy is still in here, and still needs it.
+			if (!is_file("$base.mp4")) {
+				@unlink("$base.shutter");
+			}
 		}
 	}
 

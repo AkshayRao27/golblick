@@ -101,6 +101,7 @@ final class PublicSphereController extends PublicShareController {
 			$answer['view'] = $this->views->get(...$subject);
 			if ($subject[1]) {
 				$answer['trim'] = $this->views->trim($subject[0]);
+				$answer['copy'] = $this->videos->cutOf($file);
 			}
 		}
 
