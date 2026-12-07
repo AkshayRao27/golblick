@@ -1421,7 +1421,7 @@ def _video_controls(view: VideoView) -> QWidget:
     track = _TrimTrack(view, trimming_page)
     end_here = small("trim_end", "End the trim here (O)", trimming_page)
     kept = QLabel(trimming_page)
-    whole = small("trim_clear", "Play Entire Video", trimming_page)
+    whole = small("trim_clear", "Play entire video", trimming_page)
     done = small("trim_done", "Save trimmed clip (Enter)", trimming_page)
 
     def clock(frame: int) -> str:
@@ -1746,7 +1746,7 @@ def open_window(path: str | Path) -> SphereView:
             if trim is None:
                 say("Trim cleared: the whole video will play.")
             else:
-                say(f"Trim Data saved: the video will now play from {_clock(trim[0])} to {_clock(trim[1])} of {_clock(view.frames / view.rate)}. The video file itself has not been modified.", 5.0)
+                say(f"Trim data saved: the video will now play from {_clock(trim[0])} to {_clock(trim[1])} of {_clock(view.frames / view.rate)}. The video file itself has not been modified.", 5.0)
 
         view.trimming_changed.connect(trimming)
         view.trim_kept.connect(trimmed)
