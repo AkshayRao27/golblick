@@ -6,7 +6,7 @@
  * user or on a public share link.
  */
 import {
-  mdiArrowExpandHorizontal, mdiBackupRestore, mdiCheck, mdiChevronDown, mdiChevronLeft, mdiChevronRight, mdiChevronUp,
+  mdiArrowExpandHorizontal, mdiArrowLeft, mdiBackupRestore, mdiCheck, mdiChevronDown, mdiChevronLeft, mdiChevronRight, mdiChevronUp,
   mdiClose, mdiCompassOutline, mdiContentCut, mdiDotsVertical, mdiFormatHorizontalAlignLeft, mdiFormatHorizontalAlignRight,
   mdiFullscreen, mdiFullscreenExit, mdiImageFilterCenterFocus, mdiMagnifyMinusOutline, mdiMagnifyPlusOutline, mdiPause,
   mdiPlay, mdiVideoStabilization, mdiVolumeHigh, mdiVolumeOff,
@@ -214,12 +214,13 @@ export async function openSphere(fileId: number, etag: string, name = '', isVide
   // Above Nextcloud's modals (9998) and Memories' viewer.
   overlay.style.cssText = 'position:fixed;inset:0;z-index:100000;background:#000;';
 
+  // A back arrow at the top left, where Memories' viewer has its own.
   const close = document.createElement('button');
   close.type = 'button';
-  close.title = 'Close sphere view';
-  close.setAttribute('aria-label', 'Close sphere view');
-  close.innerHTML = svgIcon(mdiClose, 24);
-  close.style.cssText = 'position:absolute;top:12px;right:12px;z-index:1;width:44px;height:44px;border:0;border-radius:50%;'
+  close.title = 'Back';
+  close.setAttribute('aria-label', 'Back');
+  close.innerHTML = svgIcon(mdiArrowLeft, 24);
+  close.style.cssText = 'position:absolute;top:12px;left:12px;z-index:1;width:44px;height:44px;border:0;border-radius:50%;'
     + 'background:rgba(0,0,0,.5);color:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0;';
 
   const status = document.createElement('div');
@@ -512,17 +513,19 @@ function navigationBar(fileId: number, answer: Info | null, view: SphereView,
  * for them, and returns what brings them back.
  *
  * Moving the pointer into the bottom of the picture, where the controls are,
- * brings them back. Moving it anywhere else doesn't: that is usually a hand on
+ * or to the back arrow's corner brings them back. Moving it anywhere else doesn't: that is usually a hand on
  * its way to drag the view around, and it would bring them back before every
  * drag. A click or tap without a drag shows or hides them, which is all a
  * touchscreen has. They stay while the video is paused, the pointer is on
- * them, or their menu or a slider is in use. The desktop viewer does the same
+ * them, or their menu or a slider is in use. The pointer itself comes back on
+ * any move, so nobody is left looking for it. The desktop viewer does the same
  * (_AutoHide in src/golblick/viewer.py in the library).
  */
 function autoHide(overlay: HTMLElement, video: HTMLVideoElement, parts: HTMLElement[]): () => void {
   const IDLE = 3000; // ms without reaching for them before they fade
   const CLICK = 6; // pixels a press may move and still be a click
   const REACH = 160; // pixels from the bottom edge, at least, where moving brings them back
+  const CORNER = 120; // and the top left's, where the back arrow is
   if (!document.getElementById('golblick-idle')) {
     // Over the canvas's own grab cursor, which is set on the element.
     const style = document.createElement('style');
@@ -532,6 +535,8 @@ function autoHide(overlay: HTMLElement, video: HTMLVideoElement, parts: HTMLElem
   }
   let shown = true;
   let timer: number | undefined;
+  let blank: number | undefined;
+  let moved = 0; // when the mouse last moved
   let press: { x: number; y: number } | null = null;
   let pointer: { x: number; y: number } | null = null;
   let holding = false; // a press on the controls: a slider being dragged, say
@@ -555,8 +560,18 @@ function autoHide(overlay: HTMLElement, video: HTMLVideoElement, parts: HTMLElem
         part.style.pointerEvents = '';
       }
     }
+    window.clearTimeout(blank);
     overlay.classList.remove('golblick-idle');
     idle();
+  };
+  // The pointer goes once it has been still for a while with the controls
+  // faded, and any move brings it back, controls or not.
+  const blankSoon = () => {
+    window.clearTimeout(blank);
+    blank = window.setTimeout(() => {
+      // Not mid-drag: the pointer is what's being dragged.
+      if (!shown && press === null && !video.paused) overlay.classList.add('golblick-idle');
+    }, Math.max(0, moved + IDLE - performance.now()));
   };
   const hide = () => {
     if (shown) {
@@ -568,8 +583,7 @@ function autoHide(overlay: HTMLElement, video: HTMLVideoElement, parts: HTMLElem
         over.delete(part);
       }
     }
-    // Not mid-drag: the pointer is what's being dragged.
-    if (press === null) overlay.classList.add('golblick-idle');
+    blankSoon();
     window.clearTimeout(timer);
   };
   function expire() {
@@ -592,16 +606,22 @@ function autoHide(overlay: HTMLElement, video: HTMLVideoElement, parts: HTMLElem
       else show();
     } else if (!video.paused) {
       idle(); // the pointer, back after the drag, fades again
+      if (!shown) blankSoon();
     }
   });
+  // Captured, as a drag's moves may not bubble.
   overlay.addEventListener('pointermove', (e) => {
-    if (e.pointerType !== 'mouse' || e.buttons !== 0) return;
+    if (e.pointerType !== 'mouse') return;
     // A browser may also send moves when what's under a still pointer changes.
     const still = pointer !== null && Math.abs(e.clientX - pointer.x) + Math.abs(e.clientY - pointer.y) < 2;
     pointer = { x: e.clientX, y: e.clientY };
     if (still) return;
-    if (e.clientY > overlay.clientHeight - Math.max(REACH, overlay.clientHeight / 4)) show();
-  });
+    moved = performance.now();
+    overlay.classList.remove('golblick-idle');
+    if (!shown) blankSoon();
+    const low = e.clientY > overlay.clientHeight - Math.max(REACH, overlay.clientHeight / 4);
+    if (e.buttons === 0 && (low || (e.clientX < CORNER && e.clientY < CORNER))) show();
+  }, true);
   overlay.addEventListener('pointerleave', expire);
   video.addEventListener('play', idle);
   video.addEventListener('pause', show);

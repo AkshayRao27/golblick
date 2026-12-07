@@ -1570,8 +1570,9 @@ class _AutoHide(QObject):
     on its way to drag the view around, and it would bring them back before
     every drag.  A click or tap without a drag shows or hides them, which is
     all a touchscreen has.  They stay while the clip is paused, the pointer is
-    on them, or their menu or a slider is in use.  The Nextcloud app's player
-    does the same (autoHide in nextcloud-app/src/overlay.ts).
+    on them, or their menu or a slider is in use.  The pointer itself comes
+    back on any move, so nobody is left looking for it.  The Nextcloud app's
+    player does the same (autoHide in nextcloud-app/src/overlay.ts).
     """
 
     IDLE = 3000      # ms without reaching for them before they fade
@@ -1591,6 +1592,10 @@ class _AutoHide(QObject):
         self._idle.setSingleShot(True)
         self._idle.setInterval(self.IDLE)
         self._idle.timeout.connect(self._expire)
+        self._blank = QTimer(self)
+        self._blank.setSingleShot(True)
+        self._blank.timeout.connect(self._blank_pointer)
+        self._moved = 0.0   # time.monotonic() when the mouse last moved
         self._fades = []
         for bar in bars:
             effect = QGraphicsOpacityEffect(bar)
@@ -1614,6 +1619,7 @@ class _AutoHide(QObject):
             for bar, fade in zip(self._bars, self._fades, strict=True):
                 bar.show()
                 self._fade(fade, 1.0)
+        self._blank.stop()
         self._view.setCursor(Qt.CursorShape.OpenHandCursor)
         self._idle.start()
 
@@ -1622,10 +1628,17 @@ class _AutoHide(QObject):
             self.shown = False
             for fade in self._fades:
                 self._fade(fade, 0.0)
-        # Not mid-drag: the pointer is what's being dragged.
-        if QApplication.mouseButtons() == Qt.MouseButton.NoButton:
-            self._view.setCursor(Qt.CursorShape.BlankCursor)
+        self._blank_soon()
         self._idle.stop()
+
+    def _blank_soon(self) -> None:
+        """Hides the pointer once it has been still for IDLE ms with the controls faded."""
+        self._blank.start(max(0, round(self.IDLE - (time.monotonic() - self._moved) * 1000)))
+
+    def _blank_pointer(self) -> None:
+        # Not mid-drag: the pointer is what's being dragged.
+        if not self.shown and self._view.playing and QApplication.mouseButtons() == Qt.MouseButton.NoButton:
+            self._view.setCursor(Qt.CursorShape.BlankCursor)
 
     @staticmethod
     def _fade(fade, to: float) -> None:
@@ -1661,6 +1674,8 @@ class _AutoHide(QObject):
                 self.hide() if self.shown else self.show()
             elif self._view.playing:
                 self._idle.start()   # the pointer, back after the drag, fades again
+                if not self.shown:
+                    self._blank_soon()
         elif kind == QEvent.Type.MouseMove and event.buttons() == Qt.MouseButton.NoButton:
             # Qt also sends moves when what's under a still pointer changes;
             # only the pointer itself moving counts.
@@ -1669,6 +1684,11 @@ class _AutoHide(QObject):
             self._pointer = where
             if still:
                 return False
+            self._moved = time.monotonic()
+            if self._view.cursor().shape() == Qt.CursorShape.BlankCursor:
+                self._view.setCursor(Qt.CursorShape.OpenHandCursor)
+            if not self.shown:
+                self._blank_soon()
             if event.position().y() > self._view.height() - max(self.REACH, self._view.height() / 4):
                 self.show()
         elif kind == QEvent.Type.Leave:

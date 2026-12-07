@@ -9,8 +9,13 @@ The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHu
 - A clip can be trimmed in the sphere player: **Trim** in the **⋮** menu chooses the part that plays, with the same controls as the desktop player. The clip itself isn't changed. See [Trimming](README.md#trimming).
 - With **Save each stitched copy next to its clip** on, a trimmed clip's copy there is cut to its trim, so Memories plays only that part. The full copy stays in the app's data, so the trim can still be changed or cleared.
 
+### Changed
+
+- The sphere view closes with a back arrow at the top left, where Memories' viewer has its own, instead of an X at the top right.
+
 ### Fixed
 
+- While a video played, the pointer disappeared with the controls and came back only near them. It now comes back whenever the mouse moves, and moving to the back arrow's corner brings the controls back too.
 - In a sphere opened from Files, keys went on to Files underneath: Delete asked to delete the file, and Enter closed a video's player and opened the video again from the start.
 
 ## 0.9.3 - 2026-12-07

@@ -452,3 +452,30 @@ def test_trim_is_in_the_menu_once_the_clip_has_loaded(player, tmp_path):
     assert trim.isEnabled()
     trim.trigger()
     assert view.trimming and not trim.isEnabled()
+
+
+# -- The controls fading ----------------------------------------------------------------
+
+
+def test_a_still_pointer_fades_with_the_controls_and_any_move_brings_it_back(player):
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QWidget
+
+    from golblick import viewer
+
+    view, _ = player()
+    view.resize(400, 300)
+    view.play()
+    fading = viewer._AutoHide(view, [QWidget(view)])
+    fading.hide()
+    assert fading._blank.isActive()
+    fading._blank_pointer()   # its timer, run now
+    assert view.cursor().shape() == Qt.CursorShape.BlankCursor
+
+    top = QPointF(200, 20)   # away from the controls
+    fading.eventFilter(view, QMouseEvent(QEvent.Type.MouseMove, top, top, Qt.MouseButton.NoButton,
+                                         Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+    assert view.cursor().shape() == Qt.CursorShape.OpenHandCursor
+    assert not fading.shown   # the controls stay faded
+    assert fading._blank.isActive()   # and the pointer goes again once still
