@@ -105,7 +105,37 @@ final class ViewStore {
 		if (!is_finite($start) || !is_finite($end) || $start < 0.0 || $end <= $start) {
 			throw new \InvalidArgumentException('start and end must be seconds, with the start before the end');
 		}
-		$this->write($clip, ['trim' => ['start' => round($start, 3), 'end' => round($end, 3)]] + $this->read($clip));
+		$stored = $this->read($clip);
+		$trim = ['start' => round($start, 3), 'end' => round($end, 3)];
+		// A new trim of the same clip keeps the choice about the parts it leaves out.
+		if (($stored['trim']['drop'] ?? false) === true) {
+			$trim['drop'] = true;
+		}
+		$this->write($clip, ['trim' => $trim] + $stored);
+	}
+
+	/**
+	 * Whether the parts a trim leaves out may go from the server: the full
+	 * stitched copy that the job otherwise keeps beside the cut one, so the
+	 * trim can be widened without stitching the clip again. Per clip, and
+	 * cleared with the trim.
+	 */
+	public function dropsCut(File $clip): bool {
+		return $this->trim($clip) !== null && ($this->read($clip)['trim']['drop'] ?? false) === true;
+	}
+
+	/** @throws \InvalidArgumentException when the clip has no trim */
+	public function setDropsCut(File $clip, bool $drop): void {
+		$stored = $this->read($clip);
+		if ($this->trim($clip) === null) {
+			throw new \InvalidArgumentException('the video isn\'t trimmed');
+		}
+		if ($drop) {
+			$stored['trim']['drop'] = true;
+		} else {
+			unset($stored['trim']['drop']);
+		}
+		$this->write($clip, $stored);
 	}
 
 	/** The whole clip plays again. */

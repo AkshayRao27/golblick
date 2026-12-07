@@ -36,6 +36,11 @@ export type Info = {
   view?: OpeningView; canSetView?: boolean; trim?: Trim | null;
   /** The part of the clip the copy being played holds, when it was cut to a trim; null for all of it. */
   copy?: Trim | null;
+  /**
+   * Whether the parts the trim leaves out may be deleted from the server.
+   * Only there for someone who may trim, when copies are saved next to clips.
+   */
+  dropCut?: boolean;
 };
 type OpeningView = { longitude: number; latitude: number; fov: number | null; chosen: boolean };
 const infoCache = new Map<number, Promise<Info>>();
@@ -503,7 +508,7 @@ function navigationBar(fileId: number, answer: Info | null, view: SphereView,
     full,
   );
   if (answer?.canSetView && answer.view) {
-    bar.append(openingMenu(fileId, answer.view, view, player, status, overlay, isVideo ? controls : null));
+    bar.append(openingMenu(fileId, answer.view, view, player, status, overlay, isVideo ? controls : null, answer.dropCut));
   }
   return bar;
 }
@@ -666,7 +671,7 @@ function hover(b: HTMLElement, colour = 'rgba(255,255,255,.12)') {
  */
 function openingMenu(fileId: number, current: OpeningView, view: SphereView,
   player: () => HTMLVideoElement | null, status: HTMLElement, overlay: HTMLElement,
-  controls: (() => Controls | null) | null): HTMLElement {
+  controls: (() => Controls | null) | null, dropCut?: boolean): HTMLElement {
   const wrap = document.createElement('div');
   wrap.style.cssText = 'position:relative;display:flex;';
   const more = document.createElement('button');
@@ -714,16 +719,54 @@ function openingMenu(fileId: number, current: OpeningView, view: SphereView,
       else say('The video can be trimmed once it has been stitched and has loaded.');
     });
   }
+  // Only for a trimmed clip whose copy is saved next to it: the copy kept
+  // whole in the app's data is what the parts trimmed off take up.
+  let keep: HTMLButtonElement | null = null;
+  let refresh = () => {};
+  if (controls && dropCut !== undefined) {
+    let dropping = dropCut;
+    keep = item(mdiCheck, 'Retain trimmed video segments');
+    keep.setAttribute('role', 'menuitemcheckbox');
+    const tick = keep.querySelector('svg');
+    const mark = () => {
+      keep?.setAttribute('aria-checked', String(!dropping));
+      if (tick) tick.style.visibility = dropping ? 'hidden' : 'visible';
+    };
+    mark();
+    // Clearing the trim clears the choice too, so ask again after a trim is saved.
+    refresh = () => { void info(fileId).then((answer) => { dropping = answer.dropCut === true; mark(); }); };
+    menu.append(keep);
+    keep.addEventListener('click', () => {
+      close();
+      fetch(`${sphereUrl(fileId)}/trim/drop`, {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: { requesttoken: getRequestToken() ?? '', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ drop: !dropping }),
+      }).then(async (response) => {
+        const answer = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(answer.error ?? `${response.status} ${response.statusText}`);
+        infoCache.clear();
+        dropping = answer.dropCut === true;
+        mark();
+        say(dropping
+          ? 'The trimmed segments will be deleted from the server\'s stitched copy. The video file itself won\'t be changed. Making the trim longer later means stitching the video again.'
+          : 'The trimmed segments will be kept. If they were already deleted, making the trim longer still means stitching the video again.', 8);
+      }).catch((e: Error) => say(`Not saved: ${e.message}`));
+    });
+  }
   wrap.append(menu, more);
 
   const close = () => { menu.hidden = true; };
   more.addEventListener('click', (e) => {
     e.stopPropagation();
+    if (keep) keep.hidden = !controls?.()?.trimmed();
+    if (menu.hidden && keep && !keep.hidden) refresh();
     menu.hidden = !menu.hidden;
   });
   overlay.addEventListener('pointerdown', (e) => { if (!wrap.contains(e.target as Node)) close(); });
 
-  const say = (text: string) => tell(status, overlay, text);
+  const say = (text: string, seconds?: number) => tell(status, overlay, text, seconds);
   const send = async (method: 'PUT' | 'DELETE', body?: object): Promise<OpeningView | null> => {
     const response = await fetch(`${sphereUrl(fileId)}/view`, {
       method,
@@ -793,6 +836,8 @@ type Controls = {
   startTrimming: () => void;
   /** A key for the controls: I, O, Enter and Escape while trimming. Returns whether it was taken. */
   key: (e: KeyboardEvent) => boolean;
+  /** Whether a trim is kept. */
+  trimmed: () => boolean;
 };
 
 /**
@@ -1066,7 +1111,7 @@ function videoControls(video: HTMLVideoElement, redraw: () => void, trimming: Tr
       default: return false;
     }
   };
-  return { bar, startTrimming, key };
+  return { bar, startTrimming, key, trimmed: () => kept !== null };
 }
 
 /**

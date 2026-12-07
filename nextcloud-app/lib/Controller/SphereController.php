@@ -13,6 +13,7 @@ use OCA\Golblick\Service\CameraReport;
 use OCA\Golblick\Service\MotionStore;
 use OCA\Golblick\Http\RangeFileResponse;
 use OCA\Golblick\Service\PanoramaStore;
+use OCA\Golblick\Service\Settings;
 use OCA\Golblick\Service\VideoStore;
 use OCA\Golblick\Service\ViewStore;
 use OCP\AppFramework\Controller;
@@ -47,6 +48,7 @@ final class SphereController extends Controller {
 		private MotionStore $motion,
 		private ViewStore $views,
 		private VideoRender $videoJob,
+		private Settings $settings,
 	) {
 		parent::__construct($appName, $request);
 	}
@@ -68,6 +70,9 @@ final class SphereController extends Controller {
 			if ($subject[1]) {
 				$answer['trim'] = $this->views->trim($subject[0]);
 				$answer['copy'] = $this->videos->cutOf($file);
+				if ($answer['canSetView'] && $this->settings->flag('video_beside')) {
+					$answer['dropCut'] = $this->views->dropsCut($subject[0]);
+				}
 			}
 		}
 
@@ -149,6 +154,27 @@ final class SphereController extends Controller {
 		$this->videoJob->queueCut($clip->getId());
 
 		return new JSONResponse(['trim' => null]);
+	}
+
+	/**
+	 * Whether the parts of this clip its trim leaves out may be deleted from
+	 * the server (ViewStore::dropsCut) once its copy next to it is cut.
+	 */
+	#[NoAdminRequired]
+	#[FrontpageRoute(verb: 'PUT', url: '/sphere/{fileId}/trim/drop', requirements: ['fileId' => '\d+'])]
+	public function setDropCut(int $fileId, bool $drop): JSONResponse {
+		$clip = $this->clipToChange($fileId);
+		if ($clip instanceof JSONResponse) {
+			return $clip;
+		}
+		try {
+			$this->views->setDropsCut($clip, $drop);
+		} catch (\InvalidArgumentException $e) {
+			return new JSONResponse(['error' => $e->getMessage()], Http::STATUS_CONFLICT);
+		}
+		$this->videoJob->queueCut($clip->getId());
+
+		return new JSONResponse(['dropCut' => $this->views->dropsCut($clip)]);
 	}
 
 	/** The clip $fileId belongs to, if this user may change it, or the answer saying why not. */

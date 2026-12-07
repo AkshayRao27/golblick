@@ -7,7 +7,7 @@ The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHu
 ### Added
 
 - A clip can be trimmed in the sphere player: **Trim** in the **⋮** menu chooses the part that plays, with the same controls as the desktop player. The clip itself isn't changed. See [Trimming](README.md#trimming).
-- With **Save each stitched copy next to its clip** on, a trimmed clip's copy there is cut to its trim, so Memories plays only that part. The full copy stays in the app's data, so the trim can still be changed or cleared.
+- With **Save each stitched copy next to its clip** on, a trimmed clip's copy there is cut to its trim, so Memories plays only that part. The full copy stays in the app's data, so the trim can still be changed or cleared, unless **Retain trimmed video segments** is unticked for that clip.
 
 ### Changed
 

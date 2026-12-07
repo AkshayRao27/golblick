@@ -458,6 +458,7 @@ final class VideoRender extends TimedJob {
 				return false;
 			}
 			if ($cut !== null && self::sameTrim($cut, $trim)) {
+				$this->dropFull($file, $name);
 				return false;
 			}
 			$offset = 0.0;
@@ -500,6 +501,18 @@ final class VideoRender extends TimedJob {
 		return abs($a['start'] - $b['start']) < 0.0005 && abs($a['end'] - $b['end']) < 0.0005;
 	}
 
+	/**
+	 * Delete $file's full copy from the app's data if its owner chose to let
+	 * the parts its trim leaves out go (ViewStore::dropsCut). Widening the
+	 * trim then stitches the clip again.
+	 */
+	private function dropFull(File $file, string $name): void {
+		$full = $this->store->root() . "/$name.mp4";
+		if ($this->views->dropsCut($file) && is_file($full) && @unlink($full)) {
+			$this->note('Deleted the trimmed segments from ' . $file->getName() . '.');
+		}
+	}
+
 	/** Forget $file's copy next to it, so the job stitches the clip again; that copy stays until the new one replaces it. */
 	private function stitchAgain(File $file, string $why): void {
 		$this->store->dropMarkers($file->getId());
@@ -524,6 +537,8 @@ final class VideoRender extends TimedJob {
 				$now = $this->views->trim($file);
 				if ($now === null || !self::sameTrim($now, $current['trim'])) {
 					$this->queueCut($current['fileid']);   // the trim changed while it was being cut
+				} else {
+					$this->dropFull($file, $name);
 				}
 			} catch (FormatError $e) {
 				$status = ['state' => 'failed', 'detail' => $e->getMessage()];
