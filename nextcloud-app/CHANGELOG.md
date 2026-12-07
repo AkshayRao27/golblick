@@ -8,6 +8,7 @@ The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHu
 
 - A clip can be trimmed in the sphere player: **Trim** in the **⋮** menu chooses the part that plays, with the same controls as the desktop player. The clip itself isn't changed. See [Trimming](README.md#trimming).
 - With **Save each stitched copy next to its clip** on, a trimmed clip's copy there is cut to its trim, so Memories plays only that part. The full copy stays in the app's data, so the trim can still be changed or cleared, unless **Retain trimmed video segments** is unticked for that clip. With it unticked, a clip that has to be stitched again is stitched only from the part kept.
+- The desktop viewer can be linked to the server (**Link to Nextcloud** in its **⋮** menu, or `golblick link`). Synced photos and clips then open the same way, and clips play the same trim, in both. The app now records when each opening view and trim was last changed, so the newer of two changes wins.
 
 ### Changed
 

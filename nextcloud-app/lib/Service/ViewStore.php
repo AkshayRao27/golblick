@@ -75,12 +75,12 @@ final class ViewStore {
 			throw new \InvalidArgumentException('longitude, latitude (-90 to 90) and fov (10 to 120, or none) must be numbers');
 		}
 		$this->write($subject, ['view' => ['longitude' => round($longitude, 2), 'latitude' => round($latitude, 2),
-			'fov' => $fov === null ? null : round($fov, 1)]] + $this->read($subject));
+			'fov' => $fov === null ? null : round($fov, 1)]] + self::stamp($this->read($subject), 'view'));
 	}
 
 	/** Back to the default. */
 	public function clear(File $subject): void {
-		$stored = $this->read($subject);
+		$stored = self::stamp($this->read($subject), 'view');
 		unset($stored['view']);
 		$this->write($subject, $stored);
 	}
@@ -111,7 +111,7 @@ final class ViewStore {
 		if (($stored['trim']['drop'] ?? false) === true) {
 			$trim['drop'] = true;
 		}
-		$this->write($clip, ['trim' => $trim] + $stored);
+		$this->write($clip, ['trim' => $trim] + self::stamp($stored, 'trim'));
 	}
 
 	/**
@@ -140,7 +140,7 @@ final class ViewStore {
 
 	/** The whole clip plays again. */
 	public function clearTrim(File $clip): void {
-		$stored = $this->read($clip);
+		$stored = self::stamp($this->read($clip), 'trim');
 		unset($stored['trim']);
 		$this->write($clip, $stored);
 	}
@@ -180,6 +180,23 @@ final class ViewStore {
 		$z = $m[2][0] * $f[0] + $m[2][1] * $f[1] + $m[2][2] * $f[2];
 
 		return hypot($x, $z) < 0.2 ? 0.0 : round(rad2deg(atan2($x, $z)), 2);
+	}
+
+	/**
+	 * When the view or the trim (`$kind`) last changed, set or cleared, in
+	 * seconds since 1970; null if it never has since this was kept. A linked
+	 * desktop compares it with its own changes, and the newer one wins.
+	 */
+	public function changedAt(File $subject, string $kind): ?float {
+		$at = $this->read($subject)['changed'][$kind] ?? null;
+
+		return is_numeric($at) ? (float)$at : null;
+	}
+
+	private static function stamp(array $stored, string $kind): array {
+		$stored['changed'][$kind] = round(microtime(true), 3);
+
+		return $stored;
 	}
 
 	private function read(File $subject): array {

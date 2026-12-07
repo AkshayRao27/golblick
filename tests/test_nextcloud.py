@@ -1,0 +1,352 @@
+"""Linking the desktop to Nextcloud: the sync client's folders, the keyring, and keeping views and trims the same.
+
+No real server or keyring: a fake server stands in for the golblick app, a
+local HTTP server for the login and WebDAV, and the keyring test runs its own
+throwaway keyring on a private session bus, with HOME pointing elsewhere.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from golblick import keyring, nextcloud, views
+
+
+@pytest.fixture
+def data(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    return tmp_path
+
+
+# -- The sync client's folders ---------------------------------------------------------
+
+
+def _config(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(textwrap.dedent(text), encoding="utf-8")
+    return path
+
+
+def test_the_sync_clients_folders_are_read_with_their_server_and_user(tmp_path):
+    config = _config(tmp_path / "nextcloud.cfg", r"""
+        [General]
+        clientVersion=3.16.0
+
+        [Accounts]
+        0\url=https://cloud.example/
+        0\dav_user=alex
+        0\Folders\1\localPath=/home/alex/Nextcloud/
+        0\Folders\1\targetPath=/
+        0\FoldersWithPlaceholders\2\localPath="/home/alex/Caf\x00e9 photos/"
+        0\FoldersWithPlaceholders\2\targetPath=/Photos/Caf\x00e9
+        1\url=https://other.example/index.php
+        1\user=sam
+        1\Folders\1\localPath=/srv/sam
+        1\Folders\1\targetPath=/Shared/
+        2\url=https://nobody.example
+        2\Folders\1\localPath=/srv/nobody
+        2\Folders\1\targetPath=/
+        """)
+    folders = nextcloud.sync_folders([config, tmp_path / "missing.cfg"])
+
+    assert folders == [
+        (Path("/home/alex/Nextcloud/"), nextcloud.Place("https://cloud.example", "alex", "/")),
+        (Path("/home/alex/Café photos/"), nextcloud.Place("https://cloud.example", "alex", "/Photos/Café")),
+        (Path("/srv/sam"), nextcloud.Place("https://other.example", "sam", "/Shared")),
+    ]
+
+
+def test_a_file_is_placed_on_the_server_only_inside_a_synced_folder(tmp_path):
+    synced = tmp_path / "Nextcloud"
+    (synced / "Trips 2026").mkdir(parents=True)
+    clip = synced / "Trips 2026" / "VID_1.insv"
+    clip.write_bytes(b"x")
+    outside = tmp_path / "VID_2.insv"
+    outside.write_bytes(b"x")
+    folders = [(synced, nextcloud.Place("https://cloud.example", "alex", "/Photos"))]
+
+    assert nextcloud.place(clip, folders) == nextcloud.Place("https://cloud.example", "alex",
+                                                             "/Photos/Trips 2026/VID_1.insv")
+    assert nextcloud.place(outside, folders) is None
+
+
+# -- The store's side ------------------------------------------------------------------
+
+
+def _clip(folder: Path, name="VID_20260101_120000_00_001.insv") -> Path:
+    path = folder / name
+    path.write_bytes(b"x" * 10)
+    return path
+
+
+def test_the_store_notes_when_each_part_changed_and_keeps_a_view_without_a_field_of_view(data):
+    clip = _clip(data)
+    before = time.time()
+    views.save_view(clip, {"longitude": 30, "latitude": 5, "fov": None})
+    views.save_trim(clip, (1.0, 2.0), at=123.0, synced=True)
+    views.remember_file(clip, "https://cloud.example", 42)
+
+    assert views.load_view(clip) == {"longitude": 30, "latitude": 5, "fov": None}
+    state = views.sync_state(clip)
+    assert state["at"]["view"] >= before and "view" not in state["synced"]
+    assert state["at"]["trim"] == state["synced"]["trim"] == 123.0
+    assert state["nextcloud"] == {"server": "https://cloud.example", "file": 42}
+
+    # Cleared, the record stays while the file is known on a server, so the clear can still go there.
+    views.save_view(clip, None)
+    views.save_trim(clip, None)
+    assert views.sync_state(clip)["nextcloud"]["file"] == 42
+    views.remember_file(clip, "https://cloud.example", None)
+    assert views.views_path().read_text(encoding="utf-8").strip() == "{}"
+
+
+# -- Keeping the two sides the same ----------------------------------------------------
+
+
+class FakeServer:
+    """The golblick app's API as nextcloud.sync uses it, for one file."""
+
+    def __init__(self, view=None, trim=None, view_at=None, trim_at=None, can_set=True, video=True, times=True):
+        self.view, self.trim, self.view_at, self.trim_at = view, trim, view_at, trim_at
+        self.can_set, self.video, self.times = can_set, video, times
+        self.sent = []
+        self.lookups = 0
+
+    def file_id(self, where):
+        self.lookups += 1
+        return 7
+
+    def info(self, file_id):
+        answer = {"sphere": True, "video": self.video, "canSetView": self.can_set,
+                  "view": ({**self.view, "chosen": True} if self.view
+                           else {"longitude": -90.0, "latitude": 0.0, "fov": None, "chosen": False})}
+        if self.times:
+            answer["viewAt"] = self.view_at
+        if self.video:
+            answer["trim"] = None if self.trim is None else {"start": self.trim[0], "end": self.trim[1]}
+            if self.times:
+                answer["trimAt"] = self.trim_at
+        return answer
+
+    def set_view(self, file_id, view):
+        self.sent.append(("view", view))
+        self.view, self.view_at = view, time.time()
+        return {}
+
+    def set_trim(self, file_id, trim):
+        self.sent.append(("trim", trim))
+        self.trim, self.trim_at = trim, time.time()
+        return {}
+
+
+@pytest.fixture
+def synced(data):
+    folder = data / "Nextcloud"
+    folder.mkdir()
+    return _clip(folder), [(folder, nextcloud.Place("https://cloud.example", "alex", "/"))]
+
+
+def test_a_view_chosen_here_goes_to_the_server_turned_into_the_copys_frame(synced):
+    clip, folders = synced
+    server = FakeServer()
+    views.save_view(clip, {"longitude": 30.0, "latitude": 10.0, "fov": 60.0})
+
+    assert nextcloud.sync(clip, heading=178.0, folders=folders, server=server) == set()
+    # The desktop faces the camera's forward; the server's copy isn't turned, so its longitude is ours less the turn.
+    assert server.sent == [("view", {"longitude": -148.0, "latitude": 10.0, "fov": 60.0})]
+    # Once sent, nothing more goes, and the file id isn't looked up again.
+    assert nextcloud.sync(clip, heading=178.0, folders=folders, server=server) == set()
+    assert len(server.sent) == 1 and server.lookups == 1
+
+
+def test_a_newer_change_on_the_server_comes_here_and_an_older_one_doesnt(synced):
+    clip, folders = synced
+    views.save_trim(clip, (3.0, 7.0), at=1000.0)
+    newer = FakeServer(view={"longitude": 0.0, "latitude": -5.0, "fov": None}, view_at=2000.0,
+                       trim=(1.0, 5.0), trim_at=2000.0)
+
+    assert nextcloud.sync(clip, heading=178.0, folders=folders, server=newer) == {"view", "trim"}
+    assert views.load_view(clip) == {"longitude": 178.0, "latitude": -5.0, "fov": None}
+    assert views.load_trim(clip) == (1.0, 5.0)
+    assert newer.sent == []
+
+    # Changed here at 2500; the server's trim, from 2000, is older and is replaced.
+    views.save_trim(clip, (2.0, 6.0), at=2500.0)
+    assert nextcloud.sync(clip, heading=178.0, folders=folders, server=newer) == set()
+    assert newer.sent == [("trim", (2.0, 6.0))]
+
+
+def test_a_clear_here_clears_the_server_and_a_read_only_file_keeps_its_change_here(synced):
+    clip, folders = synced
+    server = FakeServer(view={"longitude": 10.0, "latitude": 0.0, "fov": 70.0}, view_at=100.0)
+    nextcloud.sync(clip, folders=folders, server=server)
+    views.save_view(clip, None)
+    nextcloud.sync(clip, folders=folders, server=server)
+    assert server.sent == [("view", None)]
+
+    shared = FakeServer(view={"longitude": 10.0, "latitude": 0.0, "fov": 70.0}, view_at=100.0, can_set=False)
+    views.save_view(clip, {"longitude": 45.0, "latitude": 0.0, "fov": 75.0})
+    assert nextcloud.sync(clip, folders=folders, server=shared) == set()
+    assert shared.sent == [] and views.load_view(clip)["longitude"] == 45.0
+
+
+def test_an_older_server_without_times_or_trims_takes_changes_from_here_and_keeps_trims_here(synced):
+    clip, folders = synced
+    server = FakeServer(view={"longitude": 10.0, "latitude": 0.0, "fov": None}, times=False)
+    server.video = False   # an app from before trims: no trim in its answer at all
+    views.save_view(clip, {"longitude": 20.0, "latitude": 0.0, "fov": 75.0})
+    views.save_trim(clip, (1.0, 2.0))
+
+    nextcloud.sync(clip, folders=folders, server=server)
+    assert server.sent == [("view", {"longitude": 20.0, "latitude": 0.0, "fov": 75.0})]
+    assert views.load_trim(clip) == (1.0, 2.0)
+
+
+def test_a_file_that_isnt_synced_or_a_server_that_isnt_linked_is_left_alone(synced, data, monkeypatch):
+    clip, folders = synced
+    elsewhere = _clip(data, "VID_20260101_120000_00_002.insv")
+    assert nextcloud.sync(elsewhere, folders=folders, server=FakeServer()) == set()
+    monkeypatch.setattr(nextcloud, "connect", lambda server, prompt=False: None)
+    views.save_view(clip, {"longitude": 20.0, "latitude": 0.0, "fov": 75.0})
+    assert nextcloud.sync(clip, folders=folders) == set()
+
+
+# -- The server, over HTTP --------------------------------------------------------------
+
+
+class _Handler(BaseHTTPRequestHandler):
+    seen: list = []
+    polls = 0
+
+    def log_message(self, *_):
+        pass
+
+    def _answer(self, status, body, kind="application/json"):
+        raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _body(self):
+        return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+
+    def do_POST(self):
+        body = self._body()
+        type(self).seen.append(("POST", self.path, self.headers, body))
+        base = f"http://{self.headers['Host']}"
+        if self.path == "/index.php/login/v2":
+            self._answer(200, {"poll": {"token": "t0k", "endpoint": f"{base}/login/v2/poll"},
+                               "login": f"{base}/login/v2/flow/abc"})
+        elif self.path == "/login/v2/poll":
+            type(self).polls += 1
+            if type(self).polls < 2 or body != b"token=t0k":
+                self._answer(404, [])
+            else:
+                self._answer(200, {"server": base, "loginName": "alex", "appPassword": "app-pw"})
+
+    def do_PROPFIND(self):
+        body = self._body()
+        type(self).seen.append(("PROPFIND", self.path, self.headers, body))
+        if self.headers.get("Authorization") != "Basic YWxleDphcHAtcHc=":
+            self._answer(401, b"")
+            return
+        self._answer(207, b'<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">'
+                          b"<d:response><d:propstat><d:prop><oc:fileid>1634</oc:fileid></d:prop></d:propstat>"
+                          b"</d:response></d:multistatus>", "application/xml")
+
+    def do_PUT(self):
+        type(self).seen.append(("PUT", self.path, self.headers, self._body()))
+        self._answer(200, {"view": {}})
+
+
+@pytest.fixture
+def http_server():
+    _Handler.seen, _Handler.polls = [], 0
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+
+
+def test_linking_waits_for_the_browser_and_keeps_the_app_password_in_the_keyring(http_server, monkeypatch):
+    kept = {}
+    monkeypatch.setattr(keyring, "store", lambda label, attributes, secret: kept.update(
+        label=label, attributes=attributes, secret=secret))
+    shown = []
+
+    assert nextcloud.link(http_server + "/", shown.append, every=0.01) == "alex"
+    assert shown == [http_server + "/login/v2/flow/abc"]
+    assert kept["secret"] == "app-pw"
+    assert kept["attributes"] == {"application": "golblick", "kind": "nextcloud", "server": http_server,
+                                  "user": "alex"}
+
+
+def test_the_server_is_asked_with_golblicks_password_and_as_an_api_client(http_server):
+    server = nextcloud.Server(http_server, "alex", "app-pw")
+    where = nextcloud.Place(http_server, "alex", "/Video test/VID_1.insv")
+
+    assert server.file_id(where) == 1634
+    server.set_view(1634, {"longitude": 1.0, "latitude": 2.0, "fov": None})
+    propfind, put = _Handler.seen
+    assert propfind[1] == "/remote.php/dav/files/alex/Video%20test/VID_1.insv"
+    assert propfind[2]["Depth"] == "0"
+    # Without OCS-APIRequest, Nextcloud refuses a write that has no browser session's CSRF token.
+    assert put[2]["OCS-APIRequest"] == "true" and put[2]["Authorization"].startswith("Basic ")
+    assert json.loads(put[3]) == {"longitude": 1.0, "latitude": 2.0, "fov": None}
+
+    revoked = nextcloud.Server(http_server, "alex", "old")
+    with pytest.raises(nextcloud.NextcloudError) as refused:
+        revoked.file_id(where)
+    assert refused.value.status == 401
+
+
+# -- The keyring -----------------------------------------------------------------------
+
+
+def test_d_bus_values_go_out_and_come_back_the_same():
+    signature = "a{sv}(oayays)ba{ss}"
+    values = [{"Label": ("s", "golblick"), "Attributes": ("a{ss}", {"server": "https://x"})},
+              ("/session/1", b"", b"secret \xc3\xa9", "text/plain"), True, {"a": "b", "c": "é"}]
+    out = keyring._Writer()
+    for part, value in zip(keyring._split(signature), values, strict=True):
+        out.put(part, value)
+    back = keyring._Reader(bytes(out.data))
+    assert [back.get(part) for part in keyring._split(signature)] == values
+    assert back.at == len(out.data)
+
+
+@pytest.mark.skipif(not (shutil.which("dbus-run-session") and shutil.which("gnome-keyring-daemon")),
+                    reason="needs dbus-run-session and gnome-keyring-daemon")
+def test_a_secret_is_kept_replaced_found_and_forgotten_in_a_throwaway_keyring(tmp_path):
+    for name in ("data", "run", "config"):
+        (tmp_path / name).mkdir(mode=0o700)
+    # Its own HOME and runtime directory, so the daemon can't open the user's own keyring files or socket.
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "XDG_DATA_HOME": str(tmp_path / "data"),
+           "XDG_RUNTIME_DIR": str(tmp_path / "run"), "XDG_CONFIG_HOME": str(tmp_path / "config"),
+           "PYTHONPATH": os.pathsep.join(sys.path)}
+    script = textwrap.dedent("""
+        from golblick import keyring
+        a = {"application": "golblick", "server": "https://x.test"}
+        print(keyring.lookup(a))
+        keyring.store("golblick: x.test", {**a, "user": "alex"}, "first")
+        keyring.store("golblick: x.test", {**a, "user": "alex"}, "second")
+        secret, kept = keyring.lookup(a)
+        print(secret, kept["user"], keyring.lookup({**a, "server": "https://y.test"}))
+        print(keyring.delete(a), keyring.lookup(a))
+        """)
+    run = subprocess.run(
+        ["dbus-run-session", "--", "sh", "-c",
+         'echo -n test | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1; "$0" -c "$1"',
+         sys.executable, script], env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    assert run.stdout.split("\n")[:3] == ["None", "second alex None", "1 None"], run.stderr

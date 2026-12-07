@@ -1,0 +1,355 @@
+"""Linking the desktop to a Nextcloud server, so a synced clip opens and trims the same in both.
+
+For a photo or clip in a folder the Nextcloud desktop client syncs, where
+it opens and a clip's trim are kept on the server by the golblick app, keyed
+by the server's file id, as the sphere player there keeps them.  The desktop
+keeps its own copy in :mod:`golblick.views`, so it works offline, and sends a
+change when it can; when both sides changed, the newer change wins.
+
+The server is found from the sync client's own settings, which name each
+synced folder and where it is on the server, and hold no password.  Linking
+uses Nextcloud's Login Flow v2: the browser asks the user to approve, and the
+server gives golblick an app password of its own, which the user can revoke
+in Nextcloud's security settings.  It is kept in the desktop keyring
+(:mod:`golblick.keyring`).  Standard library only, like :mod:`golblick.views`.
+"""
+
+from __future__ import annotations
+
+import base64
+import configparser
+import json
+import math
+import os
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ElementTree
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import __version__, keyring, views
+from .errors import GolblickError
+
+
+class NextcloudError(GolblickError):
+    """The server couldn't be reached, or answered with an error."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+_AGENT = f"golblick/{__version__}"
+_KEYRING = {"application": "golblick", "kind": "nextcloud"}
+
+
+def server_url(url: str) -> str:
+    """``url`` as golblick keys a server: no trailing slash or ``index.php``."""
+    url = url.strip().rstrip("/")
+    return url[:-len("/index.php")] if url.endswith("/index.php") else url
+
+
+@dataclass(frozen=True)
+class Place:
+    """Where a local file is on a Nextcloud server."""
+
+    server: str    # as server_url() gives it
+    user: str      # the account's user id, for its WebDAV path
+    remote: str    # the file's path in that user's files, from "/"
+
+
+def _client_configs() -> list[Path]:
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return [config / "Nextcloud" / "nextcloud.cfg",
+            Path.home() / ".var/app/com.nextcloud.desktopclient.nextcloud/config/Nextcloud/nextcloud.cfg"]
+
+
+def _qt_value(raw: str) -> str:
+    """A value from a Qt settings file: quotes dropped, escapes read."""
+    raw = raw.strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] == '"':
+        raw = raw[1:-1]
+    simple = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"'}
+    return re.sub(r"\\(x[0-9a-fA-F]{1,4}|.)",
+                  lambda m: chr(int(m[1][1:], 16)) if m[1][0] == "x" else simple.get(m[1], m[1]), raw)
+
+
+def sync_folders(configs: list[Path] | None = None) -> list[tuple[Path, Place]]:
+    """Each folder the Nextcloud desktop client syncs: its local path, and where it is on the server."""
+    folders = []
+    for config in configs if configs is not None else _client_configs():
+        parser = configparser.ConfigParser(interpolation=None, strict=False)
+        parser.optionxform = str
+        try:
+            parser.read(config, encoding="utf-8")
+        except (OSError, configparser.Error):
+            continue
+        if not parser.has_section("Accounts"):
+            continue
+        accounts: dict[str, dict] = {}
+        for key, raw in parser.items("Accounts"):
+            parts = key.split("\\")
+            account = accounts.setdefault(parts[0], {"folders": {}})
+            if len(parts) == 2:
+                account[parts[1]] = _qt_value(raw)
+            elif len(parts) == 4 and parts[1] in ("Folders", "FoldersWithPlaceholders", "Multifolders"):
+                account["folders"].setdefault((parts[1], parts[2]), {})[parts[3]] = _qt_value(raw)
+        for account in accounts.values():
+            url, user = account.get("url"), account.get("dav_user") or account.get("user")
+            if not url or not user:
+                continue
+            for folder in account["folders"].values():
+                local, target = folder.get("localPath"), folder.get("targetPath")
+                if local and target is not None:
+                    remote = "/" + target.strip("/")
+                    folders.append((Path(local), Place(server_url(url), user, remote)))
+    return folders
+
+
+def place(path: str | Path, folders: list[tuple[Path, Place]] | None = None) -> Place | None:
+    """Where ``path`` is on a Nextcloud server, if the desktop client syncs it; else None."""
+    path = Path(os.path.realpath(path))
+    for local, folder in folders if folders is not None else sync_folders():
+        try:
+            inside = path.relative_to(os.path.realpath(local))
+        except ValueError:
+            continue
+        remote = folder.remote.rstrip("/") + "/" + inside.as_posix()
+        return Place(folder.server, folder.user, remote)
+    return None
+
+
+def _request(url: str, method: str = "GET", body: bytes | None = None, headers: dict | None = None,
+             timeout: float = 10.0) -> tuple[int, bytes]:
+    request = urllib.request.Request(url, data=body, method=method,
+                                     headers={"User-Agent": _AGENT, **(headers or {})})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as answer:
+            return answer.status, answer.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read()
+    except (urllib.error.URLError, OSError) as exc:
+        raise NextcloudError(f"couldn't reach {url.split('/index.php')[0]}: {getattr(exc, 'reason', exc)}") from exc
+
+
+class Server:
+    """A linked server, as golblick's own app password reaches it."""
+
+    def __init__(self, url: str, login: str, password: str, timeout: float = 10.0) -> None:
+        self.url, self.timeout = server_url(url), timeout
+        token = base64.b64encode(f"{login}:{password}".encode()).decode()
+        # OCS-APIRequest tells Nextcloud this isn't a browser page, so a write needs no CSRF token.
+        self.headers = {"Authorization": f"Basic {token}", "OCS-APIRequest": "true", "Accept": "application/json"}
+
+    def _call(self, method: str, path: str, body: dict | None = None) -> dict:
+        headers = dict(self.headers)
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        status, raw = _request(f"{self.url}/index.php/apps/golblick{path}", method, data, headers, self.timeout)
+        if status == 401:
+            raise NextcloudError(f"{self.url} no longer accepts golblick's password; link it again", status)
+        if status >= 400:
+            try:
+                detail = json.loads(raw).get("error") or json.loads(raw).get("message")
+            except (ValueError, AttributeError):
+                detail = None
+            raise NextcloudError(detail or f"{self.url} answered {status}", status)
+        try:
+            return json.loads(raw or b"{}")
+        except ValueError as exc:
+            raise NextcloudError(f"{self.url} didn't answer as the golblick app does; is it installed?",
+                                 status) from exc
+
+    def file_id(self, where: Place) -> int:
+        """The server's id for the file at ``where``."""
+        quoted = "/".join(urllib.parse.quote(part) for part in where.remote.split("/"))
+        url = f"{self.url}/remote.php/dav/files/{urllib.parse.quote(where.user)}{quoted}"
+        body = (b'<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">'
+                b"<d:prop><oc:fileid/></d:prop></d:propfind>")
+        status, raw = _request(url, "PROPFIND", body, {**self.headers, "Depth": "0",
+                                                         "Content-Type": "application/xml"}, self.timeout)
+        if status == 401:
+            raise NextcloudError(f"{self.url} no longer accepts golblick's password; link it again", status)
+        if status != 207:
+            raise NextcloudError(f"{where.remote} isn't on {self.url} ({status})", status)
+        found = ElementTree.fromstring(raw).find(".//{http://owncloud.org/ns}fileid")
+        if found is None or not (found.text or "").strip().isdigit():
+            raise NextcloudError(f"{self.url} didn't say which file {where.remote} is")
+        return int(found.text)
+
+    def info(self, file_id: int) -> dict:
+        return self._call("GET", f"/sphere/{file_id}/info")
+
+    def set_view(self, file_id: int, view: dict | None) -> dict:
+        if view is None:
+            return self._call("DELETE", f"/sphere/{file_id}/view")
+        return self._call("PUT", f"/sphere/{file_id}/view", view)
+
+    def set_trim(self, file_id: int, trim: tuple[float, float] | None) -> dict:
+        if trim is None:
+            return self._call("DELETE", f"/sphere/{file_id}/trim")
+        return self._call("PUT", f"/sphere/{file_id}/trim", {"start": trim[0], "end": trim[1]})
+
+
+def _keyring_attributes(server: str) -> dict[str, str]:
+    return {**_KEYRING, "server": server_url(server)}
+
+
+def link(server: str, show: Callable[[str], object], cancelled: Callable[[], bool] = lambda: False,
+         wait: float = 1200.0, every: float = 2.0) -> str:
+    """Link to ``server`` with Nextcloud's Login Flow v2; the user name it was approved for.
+
+    ``show`` is given the page where the user logs in and approves (open it in
+    their browser); this waits up to ``wait`` seconds for that, then keeps the
+    app password in the keyring.
+    """
+    server = server_url(server)
+    status, raw = _request(f"{server}/index.php/login/v2", "POST", b"")
+    try:
+        start = json.loads(raw) if status == 200 else None
+        token, endpoint, login_page = start["poll"]["token"], start["poll"]["endpoint"], start["login"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise NextcloudError(f"{server} didn't offer a login ({status}); is it a Nextcloud server?", status) from exc
+    show(login_page)
+    body = urllib.parse.urlencode({"token": token}).encode()
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        if cancelled():
+            raise NextcloudError("linking was cancelled")
+        status, raw = _request(endpoint, "POST", body, {"Content-Type": "application/x-www-form-urlencoded"})
+        if status == 200:
+            got = json.loads(raw)
+            keyring.store(f"golblick: Nextcloud at {urllib.parse.urlsplit(server).netloc}",
+                          {**_keyring_attributes(server), "user": got["loginName"]}, got["appPassword"])
+            return got["loginName"]
+        time.sleep(every)
+    raise NextcloudError("the login wasn't approved in time")
+
+
+def unlink(server: str) -> bool:
+    """Forget the link to ``server``, and ask the server to revoke its password; False if it wasn't linked."""
+    linked = connect(server, prompt=True)
+    if linked is None:
+        return False
+    try:
+        _request(f"{linked.url}/ocs/v2.php/core/apppassword", "DELETE", None, linked.headers)
+    except NextcloudError:
+        pass   # Offline: the password stays listed in Nextcloud's security settings, to revoke there.
+    keyring.delete(_keyring_attributes(server))
+    return True
+
+
+def connect(server: str, prompt: bool = False) -> Server | None:
+    """The linked ``server``, or None if it isn't linked (or the keyring is locked and ``prompt`` isn't set)."""
+    try:
+        found = keyring.lookup(_keyring_attributes(server), prompt)
+    except keyring.KeyringError:
+        return None
+    if found is None or not found[1].get("user"):
+        return None
+    return Server(server, found[1]["user"], found[0])
+
+
+def _wrap(degrees: float) -> float:
+    return (degrees + 180.0) % 360.0 - 180.0
+
+
+def _same_view(a: dict | None, b: dict | None) -> bool:
+    if a is None or b is None:
+        return a is b
+    close = math.isclose
+    return (abs(_wrap(a["longitude"] - b["longitude"])) <= 0.02
+            and close(a["latitude"], b["latitude"], abs_tol=0.02)
+            and (a.get("fov") is None) == (b.get("fov") is None)
+            and (a.get("fov") is None or close(a["fov"], b["fov"], abs_tol=0.1)))
+
+
+def _same_trim(a, b) -> bool:
+    if a is None or b is None:
+        return a is b
+    return math.isclose(a[0], b[0], abs_tol=0.001) and math.isclose(a[1], b[1], abs_tol=0.001)
+
+
+def sync(path: str | Path, heading: float = 0.0, folders: list[tuple[Path, Place]] | None = None,
+         server: Server | None = None) -> set[str]:
+    """Make ``path``'s view and trim the same here and on its server; which of them changed here.
+
+    ``heading`` is how far the desktop turned a clip, degrees, to face its
+    camera's forward (``scene.VideoScene.heading``): the server keeps a clip's
+    longitude in its stitched copy, which isn't turned.  0 for a photo.  Does
+    nothing, quietly, for a file that isn't synced or a server that isn't
+    linked; raises NextcloudError when the server can't be reached.
+    """
+    where = place(path, folders)
+    if where is None:
+        return set()
+    server = server or connect(where.server)
+    if server is None:
+        return set()
+    state = views.sync_state(path)
+    known = state["nextcloud"]
+    file_id = known.get("file") if known.get("server") == where.server else None
+    if file_id is None:
+        file_id = server.file_id(where)
+        views.remember_file(path, where.server, file_id)
+    try:
+        info = server.info(file_id)
+    except NextcloudError as exc:
+        if exc.status != 404:
+            raise
+        # The file was replaced on the server and has a new id: look it up again.
+        file_id = server.file_id(where)
+        views.remember_file(path, where.server, file_id)
+        info = server.info(file_id)
+    if not info.get("sphere"):
+        return set()
+
+    changed = set()
+    can_set = bool(info.get("canSetView"))
+    at, synced = state["at"], state["synced"]
+
+    def settle(kind: str, local, remote, remote_at: float, send: Callable, keep: Callable, same) -> None:
+        local_at = float(at.get(kind) or 0.0)
+        pending = local_at > float(synced.get(kind) or 0.0)
+        if pending and not can_set:
+            return   # Read-only on the server: the change stays on this computer.
+        if pending and local_at >= remote_at:
+            send(local)
+            keep(local, local_at)
+            return
+        if not same(local, remote) or local_at != remote_at:
+            keep(remote, remote_at)
+            if not same(local, remote):
+                changed.add(kind)
+
+    view = info.get("view") or {}
+    remote_view = None
+    if view.get("chosen"):
+        remote_view = {"longitude": _wrap(view["longitude"] + heading), "latitude": view["latitude"],
+                       "fov": view.get("fov")}
+
+    def send_view(local: dict | None) -> None:
+        if local is None:
+            server.set_view(file_id, None)
+            return
+        fov = local.get("fov")
+        server.set_view(file_id, {"longitude": round(_wrap(local["longitude"] - heading), 2),
+                                  "latitude": round(max(-90.0, min(90.0, local["latitude"])), 2),
+                                  "fov": None if fov is None else round(max(10.0, min(120.0, fov)), 1)})
+
+    settle("view", views.load_view(path), remote_view, float(info.get("viewAt") or 0.0), send_view,
+           lambda value, when: views.save_view(path, value, at=when, synced=True), _same_view)
+
+    if info.get("video") and "trim" in info:
+        trim = info.get("trim")
+        remote_trim = None if not trim else (float(trim["start"]), float(trim["end"]))
+        settle("trim", views.load_trim(path), remote_trim, float(info.get("trimAt") or 0.0),
+               lambda local: server.set_trim(file_id, local),
+               lambda value, when: views.save_trim(path, value, at=when, synced=True), _same_trim)
+    return changed

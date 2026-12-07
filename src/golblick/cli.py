@@ -949,6 +949,36 @@ def cmd_desktop(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_link(args: argparse.Namespace) -> int:
+    """Link to a Nextcloud server, so synced files open and trim the same here and there; or unlink."""
+    import webbrowser
+
+    from . import nextcloud
+
+    servers = sorted({place.server for _, place in nextcloud.sync_folders()})
+    server = args.server or (servers[0] if len(servers) == 1 else None)
+    if server is None:
+        raise GolblickError("name the server: " + (", ".join(servers) if servers
+                            else "the Nextcloud desktop client doesn't sync any folder here"))
+    server = nextcloud.server_url(server)
+    if args.forget:
+        if not nextcloud.unlink(server):
+            print(f"{server} isn't linked.")
+            return 1
+        print(f"Unlinked from {server}; its password for golblick was revoked there.")
+        return 0
+
+    def show(page: str) -> None:
+        print(f"Log in and allow golblick access at:\n  {page}", flush=True)
+        webbrowser.open(page)
+
+    user = nextcloud.link(server, show)
+    print(f"Linked to {server} as {user}.")
+    if server not in servers:
+        print("The Nextcloud desktop client doesn't sync a folder from it, so no file here will use it yet.")
+    return 0
+
+
 def cmd_vendors(args: argparse.Namespace) -> int:
     for vendor in VENDORS:
         extensions = " ".join(sorted(f".{e}" for e in vendor.EXTENSIONS))
@@ -1058,6 +1088,15 @@ def build_parser() -> argparse.ArgumentParser:
     integrate.add_argument("action", choices=("install", "uninstall"))
     integrate.add_argument("--executable", help="the golblick command to run (default: this one)")
     integrate.set_defaults(func=cmd_desktop)
+
+    linking = sub.add_parser(
+        "link",
+        help="keep views and trims of synced files on your Nextcloud server",
+        description="Links golblick to the Nextcloud server the Nextcloud desktop client syncs with: your browser asks you to log in and allow it, and the server gives golblick a password of its own, kept in the desktop keyring. From then on, where a synced photo or clip opens and a clip's trim are the same in golblick and in the server's golblick app. Needs the golblick app on the server.",
+    )
+    linking.add_argument("server", nargs="?", help="the server's address (default: the one the desktop client syncs with)")
+    linking.add_argument("--forget", action="store_true", help="unlink, and revoke golblick's password on the server")
+    linking.set_defaults(func=cmd_link)
 
     listing = sub.add_parser("vendors", help="list supported formats")
     listing.set_defaults(func=cmd_vendors)

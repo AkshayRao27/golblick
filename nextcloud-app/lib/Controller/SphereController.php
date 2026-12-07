@@ -67,8 +67,10 @@ final class SphereController extends Controller {
 		if ($subject !== null) {
 			$answer['view'] = $this->views->get(...$subject);
 			$answer['canSetView'] = $subject[0]->isUpdateable();
+			$answer['viewAt'] = $this->views->changedAt($subject[0], 'view');
 			if ($subject[1]) {
 				$answer['trim'] = $this->views->trim($subject[0]);
+				$answer['trimAt'] = $this->views->changedAt($subject[0], 'trim');
 				$answer['copy'] = $this->videos->cutOf($file);
 				if ($answer['canSetView'] && $this->settings->flag('video_beside')) {
 					$answer['dropCut'] = $this->views->dropsCut($subject[0]);

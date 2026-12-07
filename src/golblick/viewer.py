@@ -706,6 +706,15 @@ class VideoView(SphereView):
         # the whole clip, so a frame outside the selection can be found and chosen.
         return (0, self.frames - 1) if self.trimming else (self._in, self._out)
 
+    def set_trim(self, trim: tuple[float, float] | None) -> None:
+        """Keep only ``trim`` of the clip, as :meth:`show_video` does: a trim changed elsewhere, on a linked server."""
+        if self.video is None or self.trimming:
+            return
+        self._in, self._out = trim_frames(trim, self.rate, self.frames)
+        self.trim_changed.emit()
+        if not self._in <= self.target <= self._out:
+            self.seek(self._in)
+
     def start_trimming(self) -> None:
         """Show the whole clip to choose a part of, from the part kept now.  Nothing is kept until :meth:`finish_trimming`."""
         if self.video is None or self.trimming:
@@ -1081,6 +1090,101 @@ class _Loaded(QObject):
     failed = Signal(str)
 
 
+class _Link(QObject):
+    """Keeps a synced file's view and trim the same as on its Nextcloud server (:mod:`golblick.nextcloud`).
+
+    Does nothing for a file the Nextcloud desktop client doesn't sync.  The
+    network is only touched from a thread of its own, one sync at a time.
+    """
+
+    done = Signal(object)    # what changed here
+    told = Signal(str)       # something to say
+    browse = Signal(str)     # a page to open in the browser
+    relinked = Signal()
+
+    def __init__(self, view: SphereView, path: Path, say) -> None:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        from . import nextcloud
+
+        super().__init__(view)
+        self.view, self.path = view, path
+        self.where = nextcloud.place(path)
+        self.heading: float | None = None   # degrees; None until a clip has loaded
+        self.closed = False
+        self._one = threading.Lock()
+        view.destroyed.connect(lambda: setattr(self, "closed", True))
+        self.told.connect(lambda text: say(text, 6.0))
+        self.browse.connect(lambda url: QDesktopServices.openUrl(QUrl(url)))
+
+    @property
+    def host(self) -> str:
+        from urllib.parse import urlsplit
+
+        return urlsplit(self.where.server).netloc if self.where else ""
+
+    def start(self, heading: float = 0.0) -> None:
+        """Sync once the opening is known: ``heading`` is ``VideoScene.heading`` in degrees, 0 for a photo."""
+        self.heading = heading
+        self.sync()
+
+    def sync(self, edited: bool = False) -> None:
+        """Bring the server's changes here and send this computer's; ``edited`` when the user just changed something."""
+        if self.where is None or self.heading is None:
+            return
+        from . import nextcloud
+
+        def work() -> None:
+            with self._one:
+                try:
+                    changed = nextcloud.sync(self.path, self.heading)
+                except (nextcloud.NextcloudError, OSError) as exc:
+                    if edited:
+                        self.told.emit(f"Kept on this computer. It goes to Nextcloud when {self.host} can be reached ({exc}).")
+                    return
+            if not self.closed:
+                self.done.emit(changed)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def linked(self) -> bool:
+        from . import nextcloud
+
+        return self.where is not None and nextcloud.connect(self.where.server) is not None
+
+    def link(self) -> None:
+        from . import keyring, nextcloud
+
+        self.told.emit(f"Log in to {self.host} in the browser window that opens and allow golblick access.")
+
+        def work() -> None:
+            try:
+                user = nextcloud.link(self.where.server, self.browse.emit, cancelled=lambda: self.closed)
+            except (nextcloud.NextcloudError, keyring.KeyringError, OSError) as exc:
+                self.told.emit(f"Couldn't link to Nextcloud: {exc}")
+                return
+            self.told.emit(f"Linked to {self.host} as {user}. Views and trims of synced files are kept on the server now.")
+            self.relinked.emit()
+            self.sync()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def unlink(self) -> None:
+        from . import keyring, nextcloud
+
+        def work() -> None:
+            try:
+                nextcloud.unlink(self.where.server)
+            except (nextcloud.NextcloudError, keyring.KeyringError, OSError) as exc:
+                self.told.emit(f"Couldn't unlink: {exc}")
+                return
+            self.told.emit(f"Unlinked from {self.host}. Views and trims stay on this computer from now on.")
+            self.relinked.emit()
+
+        threading.Thread(target=work, daemon=True).start()
+
+
 def _icon(name: str, colour: str = "white") -> QIcon:
     """One of :data:`golblick.icons.PATHS` in ``colour``: white for the dark bar."""
     from PySide6.QtCore import QByteArray
@@ -1119,7 +1223,7 @@ def _button(name: str, tip: str, parent: QWidget) -> QToolButton:
     return button
 
 
-def _controls(view: SphereView, path: Path, say) -> QWidget:
+def _controls(view: SphereView, path: Path, say, link: _Link | None = None) -> QWidget:
     """A bar of buttons along the bottom, for a touchscreen or anyone without a wheel.
 
     The same buttons, icons and order as the Nextcloud app's viewer
@@ -1191,6 +1295,8 @@ def _controls(view: SphereView, path: Path, say) -> QWidget:
     here = menu.addAction(_icon("open_here"), "Open facing this way")
     reset = menu.addAction(_icon("open_default"), "Reset point of view")
     reset.setEnabled(load_view(path) is not None)
+    # A linked server can change the view while the window is open.
+    menu.aboutToShow.connect(lambda: reset.setEnabled(load_view(path) is not None))
     if isinstance(view, VideoView):
         # A mode of its own, as in the Insta360 app, so a stray key or click doesn't trim a clip.
         trim = menu.addAction(_icon("trim"), "Trim")
@@ -1216,15 +1322,32 @@ def _controls(view: SphereView, path: Path, say) -> QWidget:
         save_view(path, {"longitude": view.longitude, "latitude": view.latitude, "fov": view.fov})
         reset.setEnabled(True)
         say("It opens at this view now.")
+        if link is not None:
+            link.sync(edited=True)
 
     def forget() -> None:
         save_view(path, None)
         reset.setEnabled(False)
         view.look(0.0, 0.0, 75.0)
         say("It opens the default way again.")
+        if link is not None:
+            link.sync(edited=True)
 
     here.triggered.connect(keep)
     reset.triggered.connect(forget)
+
+    if link is not None and link.where is not None:
+        # Only for a file the Nextcloud desktop client syncs: the server is the one it syncs with.
+        menu.addSeparator()
+        connect = menu.addAction(_icon("link"), "Link to Nextcloud…")
+
+        def linked_or_not() -> None:
+            on = link.linked()
+            connect.setIcon(_icon("unlink" if on else "link"))
+            connect.setText("Unlink from Nextcloud" if on else "Link to Nextcloud…")
+
+        menu.aboutToShow.connect(linked_or_not)
+        connect.triggered.connect(lambda: link.unlink() if link.linked() else link.link())
 
     # Shown until a double-click on a .insp opens this golblick: the way back
     # to the question asked at start, after "Not now" or "Don't ask again".
@@ -1711,7 +1834,7 @@ def open_window(path: str | Path) -> SphereView:
     is_video = _is_mp4(path)   # by content: an .insv is an MP4
     start = load_view(path) or {}
     kind = VideoView if is_video else SphereView
-    view = kind(start.get("longitude", 0.0), start.get("latitude", 0.0), start.get("fov", 75.0))
+    view = kind(start.get("longitude", 0.0), start.get("latitude", 0.0), start.get("fov") or 75.0)
     view.setWindowTitle(f"{path.name} — golblick")
     view.resize(1280, 720)
 
@@ -1730,7 +1853,23 @@ def open_window(path: str | Path) -> SphereView:
             QTimer.singleShot(int(seconds * 1000), lambda: status.text() == text and status.hide())
 
     say("Loading…", None)
-    follow = _Follow(view, _controls(view, path, say))
+    link = _Link(view, path, say)
+    follow = _Follow(view, _controls(view, path, say, link))
+    opened = (view.longitude, view.latitude, view.fov)
+
+    def from_server(changed: set) -> None:
+        # Not if the user has moved: what they're looking at stays.
+        if "view" in changed and (view.longitude, view.latitude, view.fov) == opened:
+            chosen = load_view(path) or {}
+            view.look(chosen.get("longitude", 0.0), chosen.get("latitude", 0.0), chosen.get("fov") or 75.0)
+        if "trim" in changed and isinstance(view, VideoView):
+            view.set_trim(load_trim(path))
+        if changed:
+            say(f"Updated from {link.host}.")
+
+    link.done.connect(from_server)
+    if not is_video:
+        link.start()
     QShortcut(QKeySequence(QKeySequence.StandardKey.Close), view, view.close)
     QShortcut(QKeySequence("Ctrl+Q"), view, view.close)
 
@@ -1747,6 +1886,7 @@ def open_window(path: str | Path) -> SphereView:
             except OSError:
                 trim = None
             view.show_video(video, trim)
+            link.start(math.degrees(video.heading))
             player = _video_controls(view)
             follow.add_player(player)
             _AutoHide(view, [follow.bar, player])
@@ -1763,6 +1903,7 @@ def open_window(path: str | Path) -> SphereView:
             except OSError as exc:
                 say(f"Couldn't save the trim: {exc}", None)
                 return
+            link.sync(edited=True)
             if trim is None:
                 say("Trim cleared: the whole video will play.")
             else:

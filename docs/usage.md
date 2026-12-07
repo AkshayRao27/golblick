@@ -179,6 +179,8 @@ Nothing is rendered first: the graphics card projects the two lenses as it draws
 
 To keep only part of a clip, choose **Trim** in the bar's **⋮** menu. The player's bar then shows the whole clip with two handles: drag them to the start and end of the part to keep, or go to a frame and press I or O (or the buttons either side of the track) to put the start or end there. Playing plays only the part chosen. The button after the track chooses the whole clip again. ✓ or Enter saves the trim, and ✕ or Esc goes back to how it was. Afterwards the seek bar and the time cover only the part kept. The clip itself is never changed: the trim is kept in `views.json` with the clip's opening view, and `render --trimmed` stitches only that part.
 
+If the Nextcloud desktop client syncs your photos and your server has the golblick app, **Link to Nextcloud** in the **⋮** menu (or `golblick link`) keeps opening views and trims of synced files on the server, so a clip trimmed here plays trimmed in Nextcloud and the other way round. Your browser asks you to log in and allow golblick; the server then gives golblick a password of its own, kept in your desktop keyring, which you can revoke in Nextcloud's security settings. The server is the one the desktop client syncs with, so there's nothing to set up. Offline, changes are kept on this computer and sent the next time the file is opened; if a file was changed in both places, the newer change wins. **Unlink from Nextcloud** (or `golblick link --forget`) unlinks and revokes the password.
+
 To open photos and videos by double-clicking them, run this once:
 
 ```sh

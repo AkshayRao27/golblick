@@ -177,6 +177,8 @@ class VideoScene:
     headings: tuple[float, ...] | None = None
     #: Per frame the turns across its readout, stabilise.shutter's; None, rolling shutter not corrected.
     shutter: tuple | None = None
+    #: How far the opening was turned about the vertical to face the camera's forward, radians (video.opening).
+    heading: float = 0.0
 
     def camera_from_world(self, k: int, steady: bool = True, lock: bool = False) -> tuple[tuple[float, float, float], ...]:
         """The shader's rows for frame ``k``: the turn after the levelled, faced opening."""
@@ -258,7 +260,7 @@ def video_scene(path: str | Path, size: int | None = None) -> VideoScene:
     return VideoScene(scene, clip, size, _rows(orientation),
                       None if turns is None else tuple(tuple(float(v) for v in q) for q in turns),
                       None if headings is None else tuple(float(h) for h in headings),
-                      None if read is None else tuple(read))
+                      None if read is None else tuple(read), float(heading))
 
 
 def refine_video(path: str | Path, video: VideoScene) -> VideoScene:

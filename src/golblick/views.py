@@ -9,6 +9,8 @@ can read a trim without the desktop extra.
 import json
 import math
 import os
+import threading
+import time
 from pathlib import Path
 
 _VIEW = ("longitude", "latitude", "fov")
@@ -38,14 +40,23 @@ def _record(path: str | Path) -> dict:
     return record if isinstance(record, dict) else {}
 
 
+_WRITING = threading.Lock()
+
+
 def _update(path: str | Path, change) -> None:
     """Apply ``change`` to ``path``'s record and write the file; a record left empty is dropped."""
+    with _WRITING:   # golblick.nextcloud writes from a thread of the player's own
+        _write(path, change)
+
+
+def _write(path: str | Path, change) -> None:
     records = _records()
     key = view_key(path)
     record = records.get(key)
     record = dict(record) if isinstance(record, dict) else {}
     change(record)
-    if record:
+    # Times alone say nothing, unless the file is on a linked server, where a clear still has to go.
+    if set(record) - {"at", "synced"}:
         records[key] = record
     else:
         records.pop(key, None)
@@ -57,20 +68,40 @@ def _update(path: str | Path, change) -> None:
 
 
 def load_view(path: str | Path) -> dict | None:
-    """Where ``path`` opens (longitude, latitude, fov), or None for the default."""
+    """Where ``path`` opens (longitude, latitude, fov), or None for the default.
+
+    ``fov`` is None where a view came from a Nextcloud server that left it to the viewer.
+    """
     record = _record(path)
-    if not all(isinstance(record.get(k), (int, float)) for k in _VIEW):
+    if not all(isinstance(record.get(k), (int, float)) for k in _VIEW[:2]):
         return None
-    return {k: record[k] for k in _VIEW}
+    fov = record.get("fov")
+    return {"longitude": record["longitude"], "latitude": record["latitude"],
+            "fov": fov if isinstance(fov, (int, float)) else None}
 
 
-def save_view(path: str | Path, view: dict | None) -> None:
-    """Make ``view`` (longitude, latitude, fov) where ``path`` opens, or forget it with None."""
+def _stamp(record: dict, kind: str, at: float | None, synced: bool) -> None:
+    """Note when ``kind`` (view or trim) last changed, and whether that's what a linked server has."""
+    at = time.time() if at is None else at
+    record.setdefault("at", {})[kind] = at
+    if synced:
+        record.setdefault("synced", {})[kind] = at
+
+
+def save_view(path: str | Path, view: dict | None, at: float | None = None, synced: bool = False) -> None:
+    """Make ``view`` (longitude, latitude, fov) where ``path`` opens, or forget it with None.
+
+    ``at`` is when it was chosen, now if None; ``synced`` says a linked
+    Nextcloud server already has it (golblick.nextcloud).
+    """
     def change(record: dict) -> None:
         for k in _VIEW:
             record.pop(k, None)
         if view is not None:
-            record.update({k: round(float(view[k]), 2) for k in _VIEW})
+            record.update({k: round(float(view[k]), 2) for k in _VIEW[:2]})
+            if view.get("fov") is not None:
+                record["fov"] = round(float(view["fov"]), 2)
+        _stamp(record, "view", at, synced)
 
     _update(path, change)
 
@@ -86,11 +117,12 @@ def load_trim(path: str | Path) -> tuple[float, float] | None:
     return float(start), float(end)
 
 
-def save_trim(path: str | Path, trim: tuple[float, float] | None) -> None:
+def save_trim(path: str | Path, trim: tuple[float, float] | None, at: float | None = None,
+              synced: bool = False) -> None:
     """Keep only ``(start, end)`` of a clip, in seconds; None brings the whole clip back.
 
     The clip itself isn't touched: a trim is where the player and ``golblick
-    render --trimmed`` start and stop.
+    render --trimmed`` start and stop.  ``at`` and ``synced`` as for :func:`save_view`.
     """
     if trim is not None and not 0 <= trim[0] < trim[1]:
         raise ValueError(f"a trim has to start before it ends: {trim}")
@@ -99,6 +131,24 @@ def save_trim(path: str | Path, trim: tuple[float, float] | None) -> None:
         record.pop("trim", None)
         if trim is not None:
             record["trim"] = {"start": round(float(trim[0]), 3), "end": round(float(trim[1]), 3)}
+        _stamp(record, "trim", at, synced)
+
+    _update(path, change)
+
+
+def sync_state(path: str | Path) -> dict:
+    """What golblick.nextcloud keeps in a record: when each kind changed (``at``), when it was
+    last the same as the server's (``synced``), and the file on the server (``nextcloud``)."""
+    record = _record(path)
+    return {k: dict(record[k]) if isinstance(record.get(k), dict) else {} for k in ("at", "synced", "nextcloud")}
+
+
+def remember_file(path: str | Path, server: str, file_id: int | None) -> None:
+    """Keep which file ``path`` is on a Nextcloud server, so it isn't looked up each time; None forgets it."""
+    def change(record: dict) -> None:
+        record.pop("nextcloud", None)
+        if file_id is not None:
+            record["nextcloud"] = {"server": server, "file": file_id}
 
     _update(path, change)
 
