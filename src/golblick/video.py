@@ -42,6 +42,7 @@ from pathlib import Path
 
 from . import render, scene, stabilise
 from .errors import FormatError, GolblickError, MissingDependency, UnsupportedFile
+from .views import trim_frames
 
 #: Output bitrate, per pixel per second: the Nextcloud app's, 20 Mbit/s at 3840 x 1920.
 BITS_PER_PIXEL_SECOND = 20e6 / (3840 * 1920)
@@ -631,14 +632,23 @@ def _graph(clip: Clip, plan: Plan, inputs: dict[str, int]) -> str:
 
 def stitch(vendor, path, output, width: int = 2880, steady: bool = True, lock: bool = False,
            field_of_view: float | None = None, guards: str = "auto", jobs: int | None = None,
-           say=print) -> Plan:
-    """Stitch the clip at ``path`` into ``output``, a 360 MP4, and return what was decided."""
+           say=print, trim: tuple[float, float] | None = None) -> Plan:
+    """Stitch the clip at ``path`` into ``output``, a 360 MP4, and return what was decided.
+
+    With ``trim``, ``(start, end)`` in seconds of the clip, only that part is
+    stitched.  Its frames are the whole clip's same frames, steadied and
+    levelled exactly as they would be in a whole stitch.
+    """
     render._numpy()   # fail now, not in a worker
     ffmpeg, _ = binaries()
     if width % 8:
         raise GolblickError(f"width {width} is not a multiple of 8")
     output = Path(output)
     clip = open_clip(vendor, path)
+    first, last = trim_frames(trim, float(clip.rate), clip.frames)
+    if trim is not None and trim[0] * clip.rate >= clip.frames:
+        raise GolblickError(f"the video is {clip.frames / clip.rate:.1f} s long, so the trim can't start at {trim[0]:g} s")
+    count = last + 1 - first
     decided = plan(vendor, path, clip, width, steady, lock, field_of_view, guards)
     for note in decided.notes:
         say(f"  {note}")
@@ -651,10 +661,14 @@ def stitch(vendor, path, output, width: int = 2880, steady: bool = True, lock: b
         command = [ffmpeg, "-v", "error", "-y"]
         inputs: dict[str, int] = {}
         files = []
+        # Half a frame early, so the in point's own frame is the first one
+        # decoded whatever the rounding: ffmpeg drops the frames before the
+        # time asked for.
+        seek = ["-ss", f"{(first - 0.5) / clip.rate:.6f}"] if first else []
         for index, (file, _) in enumerate(clip.lenses):
             if file not in files:
                 files.append(file)
-                command += ["-i", str(file)]
+                command += [*seek, "-i", str(file)]
             inputs[f"lens{index}"] = files.index(file)
         inputs["tables"] = len(files)
         command += ["-f", "rawvideo", "-pix_fmt", "gray16le", "-s", f"{stack_width}x{stack_height}",
@@ -664,17 +678,20 @@ def stitch(vendor, path, output, width: int = 2880, steady: bool = True, lock: b
         command += ["-filter_complex", _graph(clip, decided, inputs), "-map", "[out]", "-map", "0:a:0?",
                     "-c:v", "libx264", "-preset", "veryfast", "-b:v", str(bitrate),
                     "-maxrate", str(int(bitrate * 1.5)), "-bufsize", str(2 * bitrate),
-                    "-c:a", "copy", "-movflags", "+faststart", "-frames:v", str(clip.frames)]
+                    "-c:a", "copy", "-movflags", "+faststart", "-frames:v", str(count)]
+        if count < clip.frames:
+            command += ["-t", f"{count / clip.rate:.6f}"]   # the sound too, which -frames:v doesn't end
         if clip.created:
             command += ["-metadata", f"creation_time={clip.created}"]
         command += ["-f", "mp4", str(part)]
 
         log = scratch / "ffmpeg.log"
-        say(f"  {clip.frames} frames at {width}x{width // 2}, tables made by {jobs} processes")
+        part_of = f" (frames {first} to {last} of {clip.frames})" if count < clip.frames else ""
+        say(f"  {count} frames{part_of} at {width}x{width // 2}, tables made by {jobs} processes")
         with log.open("wb") as errors:
             encoder = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=errors)
             try:
-                _feed(encoder, decided, clip.frames, jobs)
+                _feed(encoder, decided, range(first, last + 1), jobs)
                 encoder.stdin.close()
                 if encoder.wait() != 0:
                     raise GolblickError(f"ffmpeg failed: {log.read_text(errors='replace').strip()[-600:]}")
@@ -718,13 +735,13 @@ def _available_memory() -> float:
         return 8e9
 
 
-def _feed(encoder, decided: Plan, frames: int, jobs: int) -> None:
-    """Write every frame's tables to ffmpeg in order, with a few in hand, and report progress."""
+def _feed(encoder, decided: Plan, frames: range, jobs: int) -> None:
+    """Write the tables of ``frames``, the clip's frame numbers, to ffmpeg in order, with a few in hand."""
     if not decided.turns and not decided.shutter:
         # Unsteadied and with no rolling shutter to undo, every frame has the same tables.
         tables = frame_tables(decided, decided.orientation)
         try:
-            for _ in range(frames):
+            for _ in frames:
                 encoder.stdin.write(tables)
         except BrokenPipeError as exc:
             raise GolblickError("ffmpeg stopped reading") from exc
@@ -737,20 +754,21 @@ def _feed(encoder, decided: Plan, frames: int, jobs: int) -> None:
     with context.Pool(jobs, initializer=_start_worker, initargs=(decided,)) as pool:
         pending: deque = deque()
         submitted = 0
-        for written in range(frames):
-            while submitted < frames and len(pending) < 2 * jobs:
-                pending.append(pool.apply_async(_tables, (submitted,)))
+        total = len(frames)
+        for written in range(total):
+            while submitted < total and len(pending) < 2 * jobs:
+                pending.append(pool.apply_async(_tables, (frames[submitted],)))
                 submitted += 1
             try:
                 encoder.stdin.write(pending.popleft().get())
             except BrokenPipeError as exc:
                 raise GolblickError("ffmpeg stopped reading") from exc
             now = time.monotonic()
-            if now - shown >= (2 if terminal else 10) or written + 1 == frames:
+            if now - shown >= (2 if terminal else 10) or written + 1 == total:
                 shown = now
                 rate = (written + 1) / max(now - started, 1e-6)
-                left = (frames - written - 1) / rate
-                line = f"  frame {written + 1}/{frames}, {rate:.1f} a second, about {_clock(left)} left"
+                left = (total - written - 1) / rate
+                line = f"  frame {written + 1}/{total}, {rate:.1f} a second, about {_clock(left)} left"
                 sys.stderr.write("\r" + line + "   " if terminal else line + "\n")
                 sys.stderr.flush()
     if terminal:

@@ -1,0 +1,454 @@
+"""Trimming a clip: the part kept, as stored, as the player plays it, and as `golblick render` stitches it.
+
+Nothing is written next to a clip: the trim lives in views.json, under a
+temporary XDG data directory here.
+"""
+
+import argparse
+import shutil
+import subprocess
+import types
+from fractions import Fraction
+
+import pytest
+
+from golblick import cli, views
+
+
+@pytest.fixture
+def data(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    return tmp_path
+
+
+def _clip(folder, name="VID_20260101_120000_00_001.insv", size=10):
+    path = folder / name
+    path.write_bytes(b"x" * size)
+    return path
+
+
+# -- The store ------------------------------------------------------------------------
+
+
+def test_a_trim_is_kept_by_name_and_size_beside_the_view_and_each_clears_alone(data):
+    clip = _clip(data)
+    assert views.load_trim(clip) is None
+
+    views.save_trim(clip, (12.0004, 40.5))
+    views.save_view(clip, {"longitude": 10, "latitude": 0, "fov": 75})
+    (data / "elsewhere").mkdir()
+    moved = _clip(data / "elsewhere")
+    assert views.load_trim(moved) == (12.0, 40.5)
+    assert views.load_view(moved) == {"longitude": 10.0, "latitude": 0.0, "fov": 75.0}
+
+    views.save_view(clip, None)
+    assert views.load_trim(clip) == (12.0, 40.5)
+    views.save_view(clip, {"longitude": 10, "latitude": 0, "fov": 75})
+    views.save_trim(clip, None)
+    assert views.load_trim(clip) is None
+    assert views.load_view(clip) is not None
+
+    views.save_view(clip, None)
+    assert views.views_path().read_text(encoding="utf-8").strip() == "{}"
+
+
+def test_a_view_kept_before_trims_existed_still_opens(data):
+    clip = _clip(data)
+    views.views_path().parent.mkdir(parents=True)
+    views.views_path().write_text('{"%s": {"longitude": 5, "latitude": 1, "fov": 60}}' % views.view_key(clip))
+
+    assert views.load_view(clip) == {"longitude": 5, "latitude": 1, "fov": 60}
+    assert views.load_trim(clip) is None
+
+
+def test_a_trim_that_ends_before_it_starts_is_refused_and_a_damaged_one_ignored(data):
+    clip = _clip(data)
+    with pytest.raises(ValueError):
+        views.save_trim(clip, (5.0, 5.0))
+    views.views_path().parent.mkdir(parents=True)
+    views.views_path().write_text('{"%s": {"trim": {"start": 9, "end": 2}}}' % views.view_key(clip))
+    assert views.load_trim(clip) is None
+
+
+def test_a_trim_in_seconds_and_in_frames_go_back_and_forth_exactly():
+    rate = 30000 / 1001
+    for first, last in ((0, 0), (1, 1), (719, 1500), (12345, 17999)):
+        trim = (first / rate, (last + 1) / rate)
+        stored = (round(trim[0], 3), round(trim[1], 3))   # as views.json keeps it
+        assert views.trim_frames(stored, rate, 18000) == (first, last)
+    assert views.trim_frames(None, rate, 100) == (0, 99)
+    assert views.trim_frames((2.0, 999.0), 10.0, 50) == (20, 49)      # an end past the clip is its end
+    assert views.trim_frames((2.0, float("inf")), 10.0, 50) == (20, 49)
+
+
+# -- golblick render --start / --end / --trimmed ---------------------------------------
+
+
+@pytest.mark.parametrize("text, seconds", [("90", 90.0), ("1:30.5", 90.5), ("0:01:30", 90.0), ("2.25", 2.25)])
+def test_a_time_is_seconds_or_minutes_and_seconds(text, seconds):
+    assert cli._seconds(text) == seconds
+
+
+@pytest.mark.parametrize("text", ["", "a", "1:x", "-3", "inf", "nan"])
+def test_a_time_that_isnt_one_is_refused(text):
+    with pytest.raises(argparse.ArgumentTypeError):
+        cli._seconds(text)
+
+
+def _render(data, monkeypatch, *flags):
+    """Run `golblick render <clip> <flags>` up to video.stitch: its exit status and the trim stitch was handed."""
+    from golblick import video
+
+    clip = _clip(data)
+    asked = {}
+
+    def stitch(vendor, path, output, **options):
+        asked.update(options)
+        output.write_bytes(b"mp4")
+
+    monkeypatch.setattr(video, "stitch", stitch)
+    monkeypatch.setattr(cli, "_require_render_extra", lambda: None)
+    monkeypatch.setattr(cli, "_require_vendor", lambda path: types.SimpleNamespace(extract_source=None))
+    monkeypatch.setattr(cli, "_is_mp4", lambda path: True)
+    status = cli.main(["render", str(clip), "-o", str(data / "out.360.mp4"), *flags])
+    return status, asked.get("trim", "not stitched")
+
+
+def test_render_stitches_the_whole_clip_unless_told(data, monkeypatch):
+    views.save_trim(_clip(data), (3.0, 8.0))
+    assert _render(data, monkeypatch) == (0, None)
+
+
+def test_render_start_and_end_choose_the_part(data, monkeypatch):
+    assert _render(data, monkeypatch, "--start", "1:02.5", "--end", "70") == (0, (62.5, 70.0))
+    assert _render(data, monkeypatch, "--start", "5") == (0, (5.0, float("inf")))
+
+
+def test_render_trimmed_takes_the_kept_trim_and_start_or_end_override_one_end(data, monkeypatch):
+    views.save_trim(_clip(data), (3.0, 8.0))
+    assert _render(data, monkeypatch, "--trimmed") == (0, (3.0, 8.0))
+    assert _render(data, monkeypatch, "--trimmed", "--end", "9.5") == (0, (3.0, 9.5))
+
+
+def test_render_trimmed_without_a_trim_says_so_and_stitches_it_all(data, monkeypatch, capsys):
+    assert _render(data, monkeypatch, "--trimmed") == (0, None)
+    assert "no trim saved" in capsys.readouterr().out
+
+
+def test_render_refuses_an_end_before_the_start_and_a_trim_of_a_photo(data, monkeypatch, capsys):
+    assert _render(data, monkeypatch, "--start", "9", "--end", "4") == (1, "not stitched")
+    assert "has to come before" in capsys.readouterr().err
+
+    monkeypatch.setattr(cli, "_is_mp4", lambda path: False)
+    photo = _clip(data, "IMG_20260101_120000_00_002.insp")
+    assert cli.main(["render", str(photo), "--start", "1"]) != 0
+    assert "for stitching a video" in capsys.readouterr().err
+
+
+# -- The stitch -----------------------------------------------------------------------
+
+
+def _numbered(k: int) -> bytes:
+    return k.to_bytes(4, "little")   # stands in for video._tables in the worker processes, so not a lambda
+
+
+def test_a_trimmed_stitch_is_fed_the_tables_of_the_clips_own_frame_numbers(monkeypatch):
+    """Steadying turns are indexed by the clip's frame, so frame 30 of the clip gets turn 30, not turn 0."""
+    pytest.importorskip("numpy")
+    from golblick import video
+
+    monkeypatch.setattr(video, "_tables", _numbered)
+    written = []
+    encoder = types.SimpleNamespace(stdin=types.SimpleNamespace(write=written.append))
+    steadied = types.SimpleNamespace(turns=[(1, 0, 0, 0)], shutter=None)
+
+    video._feed(encoder, steadied, range(30, 42), jobs=2)
+
+    assert [int.from_bytes(chunk, "little") for chunk in written] == list(range(30, 42))
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="needs ffmpeg")
+def test_a_trimmed_stitch_holds_exactly_the_frames_kept(tmp_path):
+    """Each lens frame's grey is five times its number, and a keyframe every 7 frames puts the in point
+    between two, so a copy that starts a frame early or late, or runs on, shows in the greys.  The copy
+    comes out stretched from video range (16 to 235) to full range, as a whole stitch does."""
+    pytest.importorskip("numpy")
+    pytest.importorskip("PIL")
+    from test_video import x5_trailer
+
+    from golblick import video
+    from golblick.vendors import detect
+
+    size, rate, frames = 128, Fraction(30000, 1001), 45
+    lens = (f"color=c=black:s={size}x{size}:r={rate}:d={float(frames / rate) + 0.01:.6f},"
+            "geq=lum='5*N':cb=128:cr=128")
+    clip = tmp_path / "VID_20260101_120000_00_001.insv"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", lens, "-f", "lavfi", "-i", lens,
+                    "-map", "0:v", "-map", "1:v", "-frames:v", str(frames), "-c:v", "libx264", "-crf", "1",
+                    "-g", "7", "-pix_fmt", "yuv420p", "-f", "mp4", str(clip)], check=True)
+    with clip.open("ab") as handle:
+        handle.write(x5_trailer(size))
+
+    first, last = 15, 29
+    output = tmp_path / "trimmed.360.mp4"
+    video.stitch(detect(str(clip)), str(clip), output, width=2 * size, steady=False, say=lambda _line: None,
+                 trim=(round(first / rate, 3), round((last + 1) / rate, 3)))
+
+    grey = subprocess.run(["ffmpeg", "-v", "error", "-i", str(output), "-vf", "crop=64:32", "-f", "rawvideo",
+                           "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout
+    per_frame = 64 * 32
+    means = [sum(grey[k:k + per_frame]) / per_frame for k in range(0, len(grey), per_frame)]
+    assert len(means) == last + 1 - first
+    numbers = [round((mean * 219 / 255 + 16) / 5) for mean in means]
+    assert numbers == list(range(first, last + 1)), [round(m, 1) for m in means]
+
+
+# -- The player -----------------------------------------------------------------------
+
+
+class _Decoder:
+    """Hands over frames from ``start`` to the clip's end, as playback.Decoder does, without ffmpeg."""
+
+    made: list = []
+
+    def __init__(self, clip, size, start=0, method=None):
+        self.clip, self.next_index = clip, start
+        self.error, self.fell_back, self.method, self.closed = None, False, method, False
+        _Decoder.made.append(self)
+
+    def next(self, timeout=None):
+        if self.next_index >= self.clip.frames:
+            return None
+        frame = types.SimpleNamespace(index=self.next_index)
+        self.next_index += 1
+        return frame
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def player(monkeypatch):
+    """A VideoView on a 50-frame clip at 10 fps, its decoder stood in for and its clock driven by hand."""
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("QT_QPA_PLATFORMTHEME", "")
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+    from PySide6.QtWidgets import QApplication
+
+    from golblick import playback, viewer
+
+    QApplication.instance() or QApplication([])
+    settings = {}
+    monkeypatch.setattr(viewer, "_settings", lambda: types.SimpleNamespace(
+        value=lambda key, default=None: settings.get(key, default), setValue=settings.__setitem__))
+    monkeypatch.setattr(playback, "Decoder", _Decoder)
+    monkeypatch.setattr(playback, "keyframe_spacing", lambda clip: None)
+    _Decoder.made = []
+
+    def make(trim=None):
+        view = viewer.VideoView()
+        view._least_hold = lambda: 0.0
+        clock = types.SimpleNamespace(now=0.0)
+        view._now = lambda: clock.now if view.playing and not view._waiting else None
+        clip = types.SimpleNamespace(frames=50, rate=Fraction(10), audio=False, colour_range="pc",
+                                     colour_space="bt709", codec="h264")
+        view.show_video(types.SimpleNamespace(clip=clip, size=64, scene=None, turns=None), trim)
+        return view, clock
+
+    return make
+
+
+def _play_out(view, clock, shown):
+    view.position.connect(shown.append)
+    for _ in range(200):
+        view._advance()
+        if not view.playing:
+            break
+        clock.now += 0.1
+    return shown
+
+
+def test_a_trimmed_clip_plays_from_its_start_and_stops_at_its_end(player):
+    view, clock = player((1.0, 2.0))
+    assert (view.first, view.last) == (10, 19)
+    clock.now = 1.0
+
+    shown = _play_out(view, clock, [])
+
+    assert shown[0] == 10 and shown[-1] == 19 and max(shown) == 19
+    assert not view.playing
+    assert _Decoder.made[-1].closed   # not left decoding past the end
+
+    view.play()   # at the end: it starts again from the start of the part kept
+    assert view.target == 10
+
+
+def test_seeking_a_trimmed_clip_stays_inside_it(player):
+    view, _ = player((1.0, 2.0))
+    view.seek(0)
+    assert view.target == 10
+    view.seek(45)
+    assert view.target == 19
+
+
+def _key(view, key):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+
+    view.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier))
+
+
+def test_i_and_o_do_nothing_until_trimming_starts(player):
+    from PySide6.QtCore import Qt
+
+    view, _ = player()
+    view.seek(12)
+    _key(view, Qt.Key.Key_I)
+    view.seek(30)
+    _key(view, Qt.Key.Key_O)
+    assert not view.trimmed and view.trim is None
+
+
+def test_trimming_chooses_at_the_frame_on_screen_and_keeps_only_on_done(player):
+    from PySide6.QtCore import Qt
+
+    view, _ = player()
+    kept = []
+    view.trim_kept.connect(lambda: kept.append(view.trim))
+    view.start_trimming()
+    assert view.trimming and not view.playing
+
+    view.seek(12)
+    _key(view, Qt.Key.Key_I)
+    view.seek(30)
+    _key(view, Qt.Key.Key_O)
+    assert view.selection == (12, 30)
+    assert not view.trimmed and kept == []   # nothing kept yet
+
+    view.seek(20)
+    view.set_out()   # earlier: the part chosen shrinks
+    assert view.selection == (12, 20)
+    view.set_in()    # at its end: one frame
+    assert view.selection == (20, 20)
+    view.seek(40)
+    view.set_in()    # past its end: from here to the clip's end
+    assert view.selection == (40, 49)
+
+    _key(view, Qt.Key.Key_Return)
+    assert not view.trimming
+    assert (view.first, view.last) == (40, 49) and view.trim == (4.0, 5.0)
+    assert kept == [(4.0, 5.0)]
+
+
+def test_cancel_goes_back_to_the_part_kept_before(player):
+    from PySide6.QtCore import Qt
+
+    view, _ = player((1.0, 2.0))
+    kept = []
+    view.trim_kept.connect(lambda: kept.append(view.trim))
+    view.start_trimming()
+    view.choose_whole()
+    assert view.selection == (0, 49)
+    _key(view, Qt.Key.Key_Escape)
+    assert not view.trimming and (view.first, view.last) == (10, 19) and kept == []
+
+
+def test_while_trimming_the_whole_clip_can_be_reached_but_only_the_part_chosen_plays(player):
+    view, clock = player((1.0, 2.0))
+    view.start_trimming()
+    view.seek(45)
+    assert view.target == 45   # outside the part kept, to widen it
+    view.choose(30, 35)
+    view._advance()   # the opening seek's frame arrives, and the seek to 45 waiting behind it starts
+    view._advance()
+    assert view._shown == 45   # paused, a frame past the part chosen is still shown
+
+    view.play()   # outside the part chosen: from its start
+    clock.now = 3.0
+    shown = _play_out(view, clock, [])
+    assert shown[0] == 30 and max(shown) == 35 and not view.playing
+
+
+def test_widening_the_part_kept_needs_no_clearing_first(player):
+    view, _ = player((1.0, 2.0))
+    view.start_trimming()
+    view.seek(5)
+    view.set_in()
+    view.seek(30)
+    view.set_out()
+    view.finish_trimming(keep=True)
+    assert (view.first, view.last) == (5, 30)
+
+
+def test_the_bar_covers_only_the_part_kept_and_trims_only_in_its_own_mode(player):
+    from PySide6.QtWidgets import QLabel, QSlider, QToolButton
+
+    from golblick import viewer
+
+    view, _ = player((1.0, 2.0))
+    bar = viewer._video_controls(view)
+    seek = next(s for s in bar.findChildren(QSlider) if s.accessibleName() == "Position")
+    time = next(label for label in bar.findChildren(QLabel) if "/" in label.text())
+    assert (seek.minimum(), seek.maximum()) == (10, 19)
+    assert time.text().endswith("/ 0:01")
+
+    def visible(name):
+        button = next(b for b in bar.findChildren(QToolButton) if b.accessibleName() == name)
+        return button.isVisibleTo(bar), button
+
+    assert not visible("Start the trim here (I)")[0]
+    view.start_trimming()
+    shown, done = visible("Save trimmed clip (Enter)")
+    assert shown and not seek.isVisibleTo(bar)
+    view.choose_whole()
+    done.click()
+    assert not view.trimming and seek.isVisibleTo(bar)
+    assert (seek.minimum(), seek.maximum()) == (0, 49)
+    assert time.text().endswith("/ 0:05")
+
+
+def test_dragging_a_handle_moves_that_end_and_shows_its_frame(player):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    from golblick import viewer
+
+    view, _ = player((1.0, 2.0))
+    view.start_trimming()
+    track = viewer._TrimTrack(view, None)
+    track.resize(500, 36)
+    middle = 18
+
+    QTest.mousePress(track, Qt.MouseButton.LeftButton, pos=QPoint(round(track.x_of(10)), middle))
+    QTest.mouseMove(track, QPoint(round(track.x_of(4)), middle))
+    QTest.mouseRelease(track, Qt.MouseButton.LeftButton, pos=QPoint(round(track.x_of(4)), middle))
+    assert view.selection == (4, 19) and view.target == 4
+
+    QTest.mousePress(track, Qt.MouseButton.LeftButton, pos=QPoint(round(track.x_of(19)), middle))
+    QTest.mouseMove(track, QPoint(round(track.x_of(2)), middle))   # can't pass the other end
+    QTest.mouseRelease(track, Qt.MouseButton.LeftButton, pos=QPoint(round(track.x_of(2)), middle))
+    assert view.selection == (4, 4)
+
+    QTest.mouseClick(track, Qt.MouseButton.LeftButton, pos=QPoint(round(track.x_of(40)), middle))
+    assert view.selection == (4, 4) and view.target == 40   # away from the handles: only goes there
+
+
+def test_trim_is_in_the_menu_once_the_clip_has_loaded(player, tmp_path):
+    from golblick import viewer
+
+    view = viewer.VideoView()
+    clip = tmp_path / "VID_20260101_120000_00_001.insv"
+    clip.write_bytes(b"x")
+    bar = viewer._controls(view, clip, lambda *a, **k: None)
+    from PySide6.QtWidgets import QMenu
+
+    trim = next(a for a in bar.findChild(QMenu).actions() if a.text() == "Trim")
+    assert not trim.isEnabled()
+    loaded, _ = player()
+    assert loaded is not view   # a second view, loaded
+    view.show_video(loaded.video)
+    assert trim.isEnabled()
+    trim.trigger()
+    assert view.trimming and not trim.isEnabled()

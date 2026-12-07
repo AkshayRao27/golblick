@@ -5,12 +5,26 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import math
 import sys
 from pathlib import Path
 
 from . import imaging, triage
 from .errors import FormatError, GolblickError, MissingDependency, ThumbnailError, UnsupportedFile
 from .vendors import VENDORS, detect, lead_file
+
+
+def _seconds(text: str) -> float:
+    """A time in a clip, for argparse: seconds (``90.5``) or minutes and seconds (``1:30.5``, ``0:01:30``)."""
+    try:
+        value = 0.0
+        for part in text.split(":"):
+            value = value * 60 + float(part)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a time: {text!r} (seconds, or m:ss)") from None
+    if not math.isfinite(value) or value < 0:
+        raise argparse.ArgumentTypeError(f"not a time: {text!r} (seconds, or m:ss)")
+    return value
 
 
 def _human(size: float) -> str:
@@ -191,7 +205,10 @@ def cmd_render(args: argparse.Namespace) -> int:
         raise UnsupportedFile(f"{vendor.NAME} exposes no full-resolution frame to project")
     # A video stitches whole unless an image is asked for, which renders its opening frame.
     image_output = args.output and Path(args.output).suffix.lower() in (".jpg", ".jpeg", ".png")
-    if _is_mp4(Path(args.file)) and not image_output:
+    is_video = _is_mp4(Path(args.file))
+    if (args.start is not None or args.end is not None or args.trimmed) and (image_output or not is_video):
+        raise GolblickError("--start, --end and --trimmed are for stitching a video")
+    if is_video and not image_output:
         return _render_video(args, vendor)
 
     info = vendor.describe(args.file)
@@ -260,17 +277,30 @@ def cmd_render(args: argparse.Namespace) -> int:
 
 
 def _render_video(args: argparse.Namespace, vendor) -> int:
-    """Stitch a whole clip into a 360 MP4, steadied unless asked not to (golblick.video)."""
+    """Stitch a clip into a 360 MP4, steadied unless asked not to (golblick.video); all of it unless trimmed."""
     import time
 
-    from . import video
+    from . import video, views
 
+    trim = None
+    if args.trimmed:
+        trim = views.load_trim(args.file)
+        if trim is None:
+            print("  no trim saved for this video: stitching the whole video")
+    if args.start is not None or args.end is not None:
+        start = args.start if args.start is not None else (trim[0] if trim else 0.0)
+        end = args.end if args.end is not None else (trim[1] if trim else math.inf)
+        if start >= end:
+            raise GolblickError(f"--start ({start:g} s) has to come before --end ({end:g} s)")
+        trim = (start, end)
     output = _output_path(args, ".360.mp4")
     width = args.width or 2880
     print(f"{output}")
+    if trim is not None:
+        print(f"  from {trim[0]:g} s" + (f" to {trim[1]:g} s" if math.isfinite(trim[1]) else " to the end"))
     started = time.monotonic()
     video.stitch(vendor, args.file, output, width=width, steady=not args.no_steady, lock=args.lock,
-                 field_of_view=args.field_of_view, guards=args.lens_guards, jobs=args.jobs)
+                 field_of_view=args.field_of_view, guards=args.lens_guards, jobs=args.jobs, trim=trim)
     taken = int(time.monotonic() - started)
     print(f"  done: {_human(output.stat().st_size)} in {taken // 60}:{taken % 60:02d}")
     return 0
@@ -978,6 +1008,12 @@ def build_parser() -> argparse.ArgumentParser:
                       help="video: keep the direction the clip opens in instead of following the camera's turns, like Insta360 Studio's Direction Lock")
     pano.add_argument("--jobs", type=int, default=None,
                       help="video: processes making the per-frame tables (default: every core but one, fewer if memory is short)")
+    pano.add_argument("--start", type=_seconds, default=None, metavar="TIME",
+                      help="video: start the stitch at this time, in seconds or m:ss (default: the start)")
+    pano.add_argument("--end", type=_seconds, default=None, metavar="TIME",
+                      help="video: end the stitch at this time, in seconds or m:ss (default: the end)")
+    pano.add_argument("--trimmed", action="store_true",
+                      help="video: stitch only the trim saved in 'golblick open'; --start and --end override its start and end")
     pano.set_defaults(func=cmd_render)
 
     report = sub.add_parser(

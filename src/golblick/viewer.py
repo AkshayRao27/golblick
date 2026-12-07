@@ -20,7 +20,6 @@ panorama, rising to the right, latitude up from the horizon.
 
 from __future__ import annotations
 
-import json
 import math
 import os
 import queue
@@ -43,6 +42,7 @@ from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QToolButton, QW
 from . import fling as flings
 from . import playback
 from . import scene as scenes
+from .views import load_trim, load_view, save_trim, save_view, trim_frames
 
 # GLSL that desktop OpenGL 2.1 and OpenGL ES 2/3 both accept, since Wayland
 # often hands out ES.
@@ -599,6 +599,9 @@ class VideoView(SphereView):
     sound_changed = Signal()     # muted or the volume changed
     playing_changed = Signal(bool)   # started or stopped, by a request or at the end
     notice = Signal(str)         # something the viewer should be told once, such as decoding on the CPU
+    trim_changed = Signal()      # the part kept, or the part chosen while trimming, changed
+    trimming_changed = Signal(bool)  # trimming started or ended
+    trim_kept = Signal()         # trimming ended with Done: the part chosen is the part kept now
 
     #: How far the picture may drift from the sound before it's put back in step, in seconds.
     DRIFT = 0.05
@@ -620,6 +623,9 @@ class VideoView(SphereView):
         self.steady = _flag(settings.value("player/steady", True))
         self.lock = _flag(settings.value("player/lock", True))
         self._target = 0                              # the frame the last seek asked for
+        self._in, self._out = 0, -1                   # the part kept, frames, both included: the trim
+        self.trimming = False                         # choosing a part to keep, with the whole clip to seek in
+        self._draft = (0, -1)                         # the part chosen while trimming
         self._pending: int | None = None              # a seek asked for while another was starting
         self._frame: playback.Frame | None = None   # waiting to be uploaded
         self._shown = 0                               # index of the frame on screen
@@ -647,14 +653,18 @@ class VideoView(SphereView):
         self.video = video
         self.show_scene(video.scene)
 
-    def show_video(self, video: scenes.VideoScene) -> None:
+    def show_video(self, video: scenes.VideoScene, trim: tuple[float, float] | None = None) -> None:
+        """Play ``video``, only ``trim`` of it if given: ``(start, end)`` in seconds, as :mod:`golblick.views` keeps it."""
         self.video = video
+        self._in, self._out = trim_frames(trim, self.rate, self.frames)
+        self.trimming = False
+        self.trim_changed.emit()
         self._keyframes = None
         threading.Thread(target=self._read_keyframes, args=(video.clip,), daemon=True).start()
         low, gain = _RANGES.get(video.clip.colour_range, _RANGES["pc"])
         self._colour = (low, gain, _MATRICES.get(video.clip.colour_space, _MATRICES["bt709"]))
         self.show_scene(video.scene)
-        self.seek(0)
+        self.seek(self._in)
         self.play()
 
     @property
@@ -665,11 +675,88 @@ class VideoView(SphereView):
     def rate(self) -> float:
         return float(self.video.clip.rate) if self.video else 30.0
 
+    @property
+    def first(self) -> int:
+        """The first frame of the part kept: 0 unless the clip is trimmed."""
+        return self._in
+
+    @property
+    def last(self) -> int:
+        """The last frame of the part kept, included: the clip's last unless it's trimmed."""
+        return self._out
+
+    @property
+    def trimmed(self) -> bool:
+        return self.video is not None and (self._in > 0 or self._out < self.frames - 1)
+
+    @property
+    def trim(self) -> tuple[float, float] | None:
+        """The part kept as ``(start, end)`` in seconds, as :mod:`golblick.views` stores it; None for the whole clip."""
+        if not self.trimmed:
+            return None
+        return self._in / self.rate, (self._out + 1) / self.rate
+
+    @property
+    def selection(self) -> tuple[int, int]:
+        """While trimming, the part chosen so far, frames, both included; otherwise the part kept."""
+        return self._draft if self.trimming else (self._in, self._out)
+
+    def _reaches(self) -> tuple[int, int]:
+        # Playing covers only the selection, but while trimming a seek reaches
+        # the whole clip, so a frame outside the selection can be found and chosen.
+        return (0, self.frames - 1) if self.trimming else (self._in, self._out)
+
+    def start_trimming(self) -> None:
+        """Show the whole clip to choose a part of, from the part kept now.  Nothing is kept until :meth:`finish_trimming`."""
+        if self.video is None or self.trimming:
+            return
+        self.pause()
+        self.trimming = True
+        self._draft = (self._in, self._out)
+        self.trimming_changed.emit(True)
+        self.trim_changed.emit()
+
+    def finish_trimming(self, keep: bool) -> None:
+        """Leave trimming: keep the part chosen, or go back to the part kept before."""
+        if not self.trimming:
+            return
+        self.trimming = False
+        if keep:
+            self._in, self._out = self._draft
+        self.trimming_changed.emit(False)
+        self.trim_changed.emit()
+        if keep:
+            self.trim_kept.emit()
+        if not self._in <= self.target <= self._out:
+            self.seek(self.target)
+
+    def choose(self, first: int, last: int) -> None:
+        """While trimming, make frames ``first`` to ``last`` the part chosen, both included."""
+        if not self.trimming:
+            return
+        first = max(0, min(self.frames - 1, first))
+        self._draft = (first, max(first, min(self.frames - 1, last)))
+        self.trim_changed.emit()
+
+    def set_in(self) -> None:
+        """While trimming, start the part chosen at the frame on screen.  Past its end, it runs to the clip's end."""
+        frame, (_, last) = self.target, self.selection
+        self.choose(frame, last if frame <= last else self.frames - 1)
+
+    def set_out(self) -> None:
+        """While trimming, end the part chosen with the frame on screen.  Before its start, it runs from the clip's start."""
+        frame, (first, _) = self.target, self.selection
+        self.choose(first if frame >= first else 0, frame)
+
+    def choose_whole(self) -> None:
+        self.choose(0, self.frames - 1)
+
     def play(self) -> None:
         if self.video is None:
             return
-        if self._shown >= self.frames - 1:
-            self.seek(0)
+        first, last = self.selection
+        if not first <= self.target < last:
+            self.seek(first)
         self.playing = True
         self.playing_changed.emit(True)
         if self._speaker is not None:
@@ -729,7 +816,8 @@ class VideoView(SphereView):
         """Start decoding at ``frame``; it's shown as soon as it arrives, playing or not."""
         if self.video is None:
             return
-        frame = max(0, min(self.frames - 1, frame))
+        low, high = self._reaches()
+        frame = max(low, min(high, frame))
         self.seeking.emit(frame)
         if self._waiting and self._decoder is not None:
             # One is starting already: go on from its first frame, so a drag
@@ -798,6 +886,9 @@ class VideoView(SphereView):
                     break
                 if self._timing:
                     self._startup, self._timing = time.monotonic() - self._restarted, False
+            if frame is not None and self.playing and not self._waiting and frame.index > self.selection[1]:
+                frame = None   # played past the end of the part kept: it ends here, as the clip's end does
+                self._stop_decoding()
             if frame is not None and frame.index > due and not self._waiting:
                 self._held = frame   # a catch-up started ahead: wait for the clock
                 break
@@ -868,7 +959,7 @@ class VideoView(SphereView):
             first, spacing = self._keyframes
             at = first + math.ceil(max(0.0, target / self.rate - first) / spacing) * spacing
             target = math.ceil(at * self.rate - 1e-6)
-        if target >= self.frames - 1:
+        if target >= self.selection[1]:
             return
         if not self._skipping_said:
             self._skipping_said = True
@@ -935,9 +1026,17 @@ class VideoView(SphereView):
         elif shift and key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
             self.seek(self.target + round((5 if key == Qt.Key.Key_Right else -5) * self.rate))
         elif key == Qt.Key.Key_Home:
-            self.seek(0)
+            self.seek(self.selection[0])
         elif key == Qt.Key.Key_M:
             self.mute()
+        elif self.trimming and key == Qt.Key.Key_I:
+            self.set_in()
+        elif self.trimming and key == Qt.Key.Key_O:
+            self.set_out()
+        elif self.trimming and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.finish_trimming(keep=True)
+        elif self.trimming and key == Qt.Key.Key_Escape:
+            self.finish_trimming(keep=False)
         else:
             super().keyPressEvent(event)
 
@@ -967,43 +1066,6 @@ def _number(value, fallback: float) -> float:
         return max(0.0, min(1.0, float(value)))
     except (TypeError, ValueError):
         return fallback
-
-
-def views_path() -> Path:
-    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
-    return data / "golblick" / "views.json"
-
-
-def view_key(path: str | Path) -> str:
-    """A photo's key: its name and size, so the view follows it when it's moved or synced elsewhere."""
-    path = Path(path)
-    return f"{path.name}:{path.stat().st_size}"
-
-
-def load_view(path: str | Path) -> dict | None:
-    try:
-        views = json.loads(views_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    view = views.get(view_key(path))
-    return view if isinstance(view, dict) else None
-
-
-def save_view(path: str | Path, view: dict | None) -> None:
-    """Make ``view`` (longitude, latitude, fov) where ``path`` opens, or forget it with None."""
-    target = views_path()
-    try:
-        views = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        views = {}
-    if view is None:
-        views.pop(view_key(path), None)
-    else:
-        views[view_key(path)] = {k: round(float(view[k]), 2) for k in ("longitude", "latitude", "fov")}
-    target.parent.mkdir(parents=True, exist_ok=True)
-    partial = target.with_suffix(".part")
-    partial.write_text(json.dumps(views, indent=1, sort_keys=True), encoding="utf-8")
-    partial.replace(target)
 
 
 # -- The window ----------------------------------------------------------------------
@@ -1129,6 +1191,17 @@ def _controls(view: SphereView, path: Path, say) -> QWidget:
     here = menu.addAction(_icon("open_here"), "Open facing this way")
     reset = menu.addAction(_icon("open_default"), "Reset point of view")
     reset.setEnabled(load_view(path) is not None)
+    if isinstance(view, VideoView):
+        # A mode of its own, as in the Insta360 app, so a stray key or click doesn't trim a clip.
+        trim = menu.addAction(_icon("trim"), "Trim")
+        trim.setEnabled(False)
+        trim.triggered.connect(view.start_trimming)
+
+        def trimmable(*_) -> None:
+            trim.setEnabled(view.video is not None and not view.trimming)
+
+        view.trim_changed.connect(trimmable)
+        view.trimming_changed.connect(trimmable)
 
     def show_menu() -> None:
         # Upwards: the bar sits along the bottom of the window.
@@ -1175,13 +1248,117 @@ def _controls(view: SphereView, path: Path, say) -> QWidget:
     return bar
 
 
+def _clock(seconds: float) -> str:
+    """``m:ss.s``: a trim's ends, to a tenth, so two a few frames apart don't read the same."""
+    tenths = int(seconds * 10)
+    return f"{tenths // 600}:{tenths % 600 // 10:02d}.{tenths % 10}"
+
+
+class _TrimTrack(QWidget):
+    """The whole clip as a track, the part chosen bright between two handles, and the frame on screen.
+
+    Dragging a handle moves that end of the part chosen and shows its frame;
+    pressing anywhere else goes to that frame.
+    """
+
+    HANDLE = 10      # px wide
+    GRAB = 14        # px either side of a handle where a press takes it
+
+    def __init__(self, view: VideoView, parent: QWidget):
+        super().__init__(parent)
+        self._view = view
+        self._dragging: str | None = None   # "in", "out" or "playhead"
+        self.setMinimumSize(120, 36)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAccessibleName("Part of the video to keep")
+        for signal in (view.trim_changed, view.position, view.seeking):
+            signal.connect(self.update)
+
+    def _span(self) -> tuple[float, float]:
+        margin = self.HANDLE / 2 + 1
+        return margin, self.width() - 2 * margin
+
+    def x_of(self, frame: int) -> float:
+        left, width = self._span()
+        return left + width * frame / max(1, self._view.frames - 1)
+
+    def frame_at(self, x: float) -> int:
+        left, width = self._span()
+        share = (x - left) / max(1.0, width)
+        return round(max(0.0, min(1.0, share)) * (self._view.frames - 1))
+
+    def _handle_near(self, x: float) -> str | None:
+        first, last = self._view.selection
+        near = {name: abs(x - self.x_of(frame)) for name, frame in (("in", first), ("out", last))}
+        if near["in"] > self.GRAB and near["out"] > self.GRAB:
+            return None
+        if first == last:   # both ends on one frame: take the one on the side pressed
+            return "in" if x < self.x_of(first) else "out"
+        return min(near, key=near.get)
+
+    def paintEvent(self, event) -> None:
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QColor, QPainter
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        middle = self.height() / 2
+        left, width = self._span()
+        painter.setBrush(QColor(255, 255, 255, 60))
+        painter.drawRoundedRect(QRectF(left, middle - 2, width, 4), 2, 2)
+        first, last = self._view.selection
+        x0, x1 = self.x_of(first), self.x_of(last)
+        painter.setBrush(QColor(255, 255, 255, 220))
+        painter.drawRect(QRectF(x0, middle - 3, x1 - x0, 6))
+        for x in (x0, x1):
+            painter.drawRoundedRect(QRectF(x - self.HANDLE / 2, middle - 13, self.HANDLE, 26), 3, 3)
+        painter.setBrush(QColor(0, 0, 0, 160))
+        for x in (x0, x1):
+            painter.drawRect(QRectF(x - 1, middle - 7, 2, 14))   # a grip on each handle
+        playhead = self.x_of(self._view.target)
+        painter.setBrush(QColor(255, 200, 40))
+        painter.drawRoundedRect(QRectF(playhead - 1.5, middle - 16, 3, 32), 1.5, 1.5)
+        painter.end()
+
+    def mousePressEvent(self, event) -> None:
+        x = event.position().x()
+        self._dragging = self._handle_near(x) or "playhead"
+        self._move_to(x)
+
+    def mouseMoveEvent(self, event) -> None:
+        x = event.position().x()
+        if self._dragging is not None:
+            self._move_to(x)
+        else:
+            near = self._handle_near(x) is not None
+            self.setCursor(Qt.CursorShape.SizeHorCursor if near else Qt.CursorShape.PointingHandCursor)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._dragging = None
+
+    def _move_to(self, x: float) -> None:
+        view, frame = self._view, self.frame_at(x)
+        first, last = view.selection
+        if self._dragging == "in":
+            frame = min(frame, last)
+            view.choose(frame, last)
+        elif self._dragging == "out":
+            frame = max(frame, first)
+            view.choose(first, frame)
+        view.seek(frame)
+
+
 def _video_controls(view: VideoView) -> QWidget:
     """Play and pause, the time, a seek bar, steadying, and the sound, along the bottom edge.
 
     The same controls, icons, labels and order as the Nextcloud app's player
     (videoControls in nextcloud-app/src/overlay.ts), so the two work alike.
+    A trimmed clip's seek bar and time cover only the part kept.  While
+    trimming, the bar holds the trimming controls instead.
     """
-    from PySide6.QtWidgets import QProxyStyle, QSlider, QStyle
+    from PySide6.QtWidgets import QProxyStyle, QSlider, QStackedLayout, QStyle
 
     class _Jump(QProxyStyle):
         # A click on a slider's track goes there, as a browser's range input does, not a page along.
@@ -1202,35 +1379,50 @@ def _video_controls(view: VideoView) -> QWidget:
         "QSlider::groove:horizontal { height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 80); }"
         "QSlider::sub-page:horizontal { border-radius: 2px; background: white; }"
         "QSlider::handle:horizontal { width: 14px; margin: -5px 0; border-radius: 7px; background: white; }")
-    row = QHBoxLayout(bar)
-    row.setContentsMargins(10, 4, 10, 4)
-    row.setSpacing(8)
+    pages = QStackedLayout(bar)
+    playing_page, trimming_page = QWidget(bar), QWidget(bar)
+    pages.addWidget(playing_page)
+    pages.addWidget(trimming_page)
+    row = QHBoxLayout(playing_page)
+    trim_row = QHBoxLayout(trimming_page)
+    for layout in (row, trim_row):
+        layout.setContentsMargins(10, 4, 10, 4)
+        layout.setSpacing(8)
     jump = _Jump()
     jump.setParent(bar)
 
-    def small(name: str, tip: str) -> QToolButton:
-        button = _button(name, tip, bar)
+    def small(name: str, tip: str, parent: QWidget) -> QToolButton:
+        button = _button(name, tip, parent)
         button.setMinimumSize(36, 36)
         button.setIconSize(QSize(22, 22))
         return button
 
     def slider() -> QSlider:
-        made = QSlider(Qt.Orientation.Horizontal, bar)
+        made = QSlider(Qt.Orientation.Horizontal, playing_page)
         made.setStyle(jump)
         made.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         made.setCursor(Qt.CursorShape.PointingHandCursor)
         return made
 
-    play = small("pause", "Pause")
-    time = QLabel(bar)
+    play = small("pause", "Pause", playing_page)
+    time = QLabel(playing_page)
     seek = slider()
-    seek.setRange(0, max(0, view.frames - 1))
     seek.setAccessibleName("Position")
-    mute = small("sound_on", "Mute")
+    mute = small("sound_on", "Mute", playing_page)
     volume = slider()
     volume.setRange(0, 100)
     volume.setFixedWidth(72)
     volume.setAccessibleName("Volume")
+
+    cancel = small("trim_cancel", "Cancel trimming (Esc)", trimming_page)
+    trim_play = small("pause", "Pause", trimming_page)
+    at = QLabel(trimming_page)
+    start_here = small("trim_start", "Start the trim here (I)", trimming_page)
+    track = _TrimTrack(view, trimming_page)
+    end_here = small("trim_end", "End the trim here (O)", trimming_page)
+    kept = QLabel(trimming_page)
+    whole = small("trim_clear", "Play Entire Video", trimming_page)
+    done = small("trim_done", "Save trimmed clip (Enter)", trimming_page)
 
     def clock(frame: int) -> str:
         seconds = int(frame / view.rate)
@@ -1240,16 +1432,28 @@ def _video_controls(view: VideoView) -> QWidget:
         on = view.playing
         if play.property("on") == on:
             return
-        play.setProperty("on", on)
-        play.setIcon(_icon("pause" if on else "play"))
-        play.setToolTip("Pause" if on else "Play")
-        play.setAccessibleName(play.toolTip())
+        for button in (play, trim_play):
+            button.setProperty("on", on)
+            button.setIcon(_icon("pause" if on else "play"))
+            button.setToolTip("Pause" if on else "Play")
+            button.setAccessibleName(button.toolTip())
 
     def moved(frame: int) -> None:
         if not seek.isSliderDown():
             seek.setValue(frame)
-        time.setText(f"{clock(frame)} / {clock(view.frames)}")
+        time.setText(f"{clock(frame - view.first)} / {clock(view.last + 1 - view.first)}")
+        at.setText(_clock(frame / view.rate))
         playing_changed()
+
+    def trim_changed() -> None:
+        seek.setRange(view.first, max(view.first, view.last))
+        first, last = view.selection
+        whole.setEnabled(first > 0 or last < view.frames - 1)
+        kept.setText(f"Keeps {_clock((last + 1 - first) / view.rate)} of {_clock(view.frames / view.rate)}")
+        moved(view.target)
+
+    def trimming_changed(on: bool) -> None:
+        pages.setCurrentWidget(trimming_page if on else playing_page)
 
     def sound_changed() -> None:
         mute.setIcon(_icon("sound_off" if view.muted else "sound_on"))
@@ -1260,27 +1464,39 @@ def _video_controls(view: VideoView) -> QWidget:
             volume.setValue(0 if view.muted else round(view.volume * 100))
             volume.blockSignals(False)
 
-    play.clicked.connect(lambda: (view.toggle(), playing_changed()))
+    for button in (play, trim_play):
+        button.clicked.connect(lambda: (view.toggle(), playing_changed()))
     view.position.connect(moved)
     view.seeking.connect(moved)
     view.playing_changed.connect(playing_changed)
+    view.trim_changed.connect(trim_changed)
+    view.trimming_changed.connect(trimming_changed)
     seek.sliderPressed.connect(lambda: view.seek(seek.value()))
     seek.sliderMoved.connect(view.seek)
     mute.clicked.connect(lambda: view.mute())
     volume.valueChanged.connect(lambda value: view.set_volume(value / 100))
     view.sound_changed.connect(sound_changed)
-    # The time takes its widest text, so the seek bar doesn't shift as it counts.
+    cancel.clicked.connect(lambda: view.finish_trimming(keep=False))
+    done.clicked.connect(lambda: view.finish_trimming(keep=True))
+    start_here.clicked.connect(view.set_in)
+    end_here.clicked.connect(view.set_out)
+    whole.clicked.connect(view.choose_whole)
+    # The times take their widest text, so the bars don't shift as they count.
     time.setText(f"{clock(view.frames)} / {clock(view.frames)}")
     time.setMinimumWidth(time.sizeHint().width() + 8)
-    moved(max(view._shown, 0))
+    at.setText(_clock(view.frames / view.rate))
+    at.setMinimumWidth(at.sizeHint().width() + 8)
+    kept.setText(f"Keeps {_clock(view.frames / view.rate)} of {_clock(view.frames / view.rate)}")
+    kept.setMinimumWidth(kept.sizeHint().width() + 8)
+    trim_changed()
     sound_changed()
 
     row.addWidget(play)
     row.addWidget(time)
     row.addWidget(seek, 1)
     if view.video is not None and view.video.turns:
-        steady = small("steady", "")
-        lock = small("lock_direction", "")
+        steady = small("steady", "", playing_page)
+        lock = small("lock_direction", "", playing_page)
         for button in (steady, lock):
             button.setCheckable(True)
 
@@ -1303,6 +1519,12 @@ def _video_controls(view: VideoView) -> QWidget:
         row.addWidget(lock)
     row.addWidget(mute)
     row.addWidget(volume)
+    for widget in (trim_play, at, start_here):
+        trim_row.addWidget(widget)
+    trim_row.addWidget(track, 1)
+    for widget in (end_here, whole, kept, cancel, done):
+        trim_row.addWidget(widget)
+    trimming_changed(view.trimming)
     return bar
 
 
@@ -1382,6 +1604,7 @@ class _AutoHide(QObject):
         view.setMouseTracking(True)
         view.installEventFilter(self)
         view.playing_changed.connect(lambda on: self._idle.start() if on else self.show())
+        view.trimming_changed.connect(lambda on: self.show())
         if view.playing:
             self._idle.start()
 
@@ -1414,7 +1637,7 @@ class _AutoHide(QObject):
     def _busy(self) -> bool:
         from PySide6.QtWidgets import QSlider
 
-        if QApplication.activePopupWidget() is not None:
+        if QApplication.activePopupWidget() is not None or self._view.trimming:
             return True
         return any(bar.underMouse() or any(s.isSliderDown() for s in bar.findChildren(QSlider))
                    for bar in self._bars)
@@ -1499,11 +1722,34 @@ def open_window(path: str | Path) -> SphereView:
     loaded.failed.connect(lambda message: say(f"Couldn't show this {what}: {message}", None))
     if is_video:
         def playable(video: scenes.VideoScene) -> None:
-            view.show_video(video)
+            try:
+                trim = load_trim(path)
+            except OSError:
+                trim = None
+            view.show_video(video, trim)
             player = _video_controls(view)
             follow.add_player(player)
             _AutoHide(view, [follow.bar, player])
             say("Space plays and pauses · Shift+arrows skip 5 s · M mutes · drag to look around")
+
+        def trimming(on: bool) -> None:
+            if on:
+                say("Drag the handles to choose the part of the video you want to keep, or press I at its first frame and O at its last · Enter saves your selection · Esc cancels the trimming process", 8.0)
+
+        def trimmed() -> None:
+            trim = view.trim
+            try:
+                save_trim(path, trim)
+            except OSError as exc:
+                say(f"Couldn't save the trim: {exc}", None)
+                return
+            if trim is None:
+                say("Trim cleared: the whole video will play.")
+            else:
+                say(f"Trim Data saved: the video will now play from {_clock(trim[0])} to {_clock(trim[1])} of {_clock(view.frames / view.rate)}. The video file itself has not been modified.", 5.0)
+
+        view.trimming_changed.connect(trimming)
+        view.trim_kept.connect(trimmed)
 
         loaded.video.connect(playable)
         loaded.refined_video.connect(view.refine)
