@@ -232,17 +232,21 @@ def link(server: str, show: Callable[[str], object], cancelled: Callable[[], boo
     raise NextcloudError("the login wasn't approved in time")
 
 
-def unlink(server: str) -> bool:
-    """Forget the link to ``server``, and ask the server to revoke its password; False if it wasn't linked."""
+def unlink(server: str) -> bool | None:
+    """Forget the link to ``server`` and ask the server to revoke its password: whether it did; None if it wasn't linked.
+
+    Offline, the password stays listed in Nextcloud's security settings, to revoke there.
+    """
     linked = connect(server, prompt=True)
     if linked is None:
-        return False
+        return None
     try:
-        _request(f"{linked.url}/ocs/v2.php/core/apppassword", "DELETE", None, linked.headers)
+        status, _ = _request(f"{linked.url}/ocs/v2.php/core/apppassword", "DELETE", None, linked.headers)
     except NextcloudError:
-        pass   # Offline: the password stays listed in Nextcloud's security settings, to revoke there.
+        status = None
     keyring.delete(_keyring_attributes(server))
-    return True
+    # 401: already revoked there.
+    return status is not None and (status < 400 or status == 401)
 
 
 def connect(server: str, prompt: bool = False) -> Server | None:
@@ -294,19 +298,28 @@ def sync(path: str | Path, heading: float = 0.0, folders: list[tuple[Path, Place
         return set()
     state = views.sync_state(path)
     known = state["nextcloud"]
-    file_id = known.get("file") if known.get("server") == where.server else None
-    if file_id is None:
-        file_id = server.file_id(where)
-        views.remember_file(path, where.server, file_id)
+    # Records are kept by name and size, so a copy elsewhere shares one: the id is only for the path it was found at.
+    cached = known.get("file") if (known.get("server"), known.get("remote")) == (where.server, where.remote) else None
+
+    def look_up() -> int:
+        found = server.file_id(where)
+        views.remember_file(path, where.server, found, where.remote)
+        return found
+
+    file_id = cached if cached is not None else look_up()
     try:
         info = server.info(file_id)
     except NextcloudError as exc:
-        if exc.status != 404:
+        if exc.status != 404 or cached is None:
             raise
-        # The file was replaced on the server and has a new id: look it up again.
-        file_id = server.file_id(where)
-        views.remember_file(path, where.server, file_id)
-        info = server.info(file_id)
+        info = {}
+    if cached is not None and not info.get("sphere"):
+        # A file replaced on the server has a new id, and the app answers for the old one as for
+        # any file that isn't a sphere; the path says which file it is now.
+        fresh = look_up()
+        if fresh != file_id:
+            file_id = fresh
+            info = server.info(file_id)
     if not info.get("sphere"):
         return set()
 

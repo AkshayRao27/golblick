@@ -962,10 +962,14 @@ def cmd_link(args: argparse.Namespace) -> int:
                             else "the Nextcloud desktop client doesn't sync any folder here"))
     server = nextcloud.server_url(server)
     if args.forget:
-        if not nextcloud.unlink(server):
+        revoked = nextcloud.unlink(server)
+        if revoked is None:
             print(f"{server} isn't linked.")
             return 1
-        print(f"Unlinked from {server}; its password for golblick was revoked there.")
+        if revoked:
+            print(f"Unlinked from {server}; its password for golblick was revoked there.")
+        else:
+            print(f"Unlinked from {server}, but it couldn't be reached to revoke golblick's password: revoke it in Nextcloud's security settings.")
         return 0
 
     def show(page: str) -> None:

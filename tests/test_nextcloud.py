@@ -93,13 +93,13 @@ def test_the_store_notes_when_each_part_changed_and_keeps_a_view_without_a_field
     before = time.time()
     views.save_view(clip, {"longitude": 30, "latitude": 5, "fov": None})
     views.save_trim(clip, (1.0, 2.0), at=123.0, synced=True)
-    views.remember_file(clip, "https://cloud.example", 42)
+    views.remember_file(clip, "https://cloud.example", 42, "/Trip/" + clip.name)
 
     assert views.load_view(clip) == {"longitude": 30, "latitude": 5, "fov": None}
     state = views.sync_state(clip)
     assert state["at"]["view"] >= before and "view" not in state["synced"]
     assert state["at"]["trim"] == state["synced"]["trim"] == 123.0
-    assert state["nextcloud"] == {"server": "https://cloud.example", "file": 42}
+    assert state["nextcloud"] == {"server": "https://cloud.example", "file": 42, "remote": "/Trip/" + clip.name}
 
     # Cleared, the record stays while the file is known on a server, so the clear can still go there.
     views.save_view(clip, None)
@@ -209,6 +209,57 @@ def test_an_older_server_without_times_or_trims_takes_changes_from_here_and_keep
     nextcloud.sync(clip, folders=folders, server=server)
     assert server.sent == [("view", {"longitude": 20.0, "latitude": 0.0, "fov": 75.0})]
     assert views.load_trim(clip) == (1.0, 2.0)
+
+
+class Files(FakeServer):
+    """Several files by path; an id no file has any more is answered as the app answers any file that isn't a sphere."""
+
+    def __init__(self, ids: dict[str, int], **kwargs):
+        super().__init__(**kwargs)
+        self.ids, self.views = ids, {}
+
+    def file_id(self, where):
+        self.lookups += 1
+        return self.ids[where.remote]
+
+    def info(self, file_id):
+        if file_id not in self.ids.values():
+            return {"sphere": False, "etag": None}
+        self.view = self.views.get(file_id)
+        return super().info(file_id)
+
+    def set_view(self, file_id, view):
+        self.views[file_id] = view
+        return super().set_view(file_id, ("file", file_id, view))
+
+
+def test_two_copies_alike_in_name_and_size_each_go_to_their_own_file(data):
+    # Kept here as one record (a moved file keeps its view), but on the server they are two files.
+    one, other = data / "Synced" / "Trip", data / "Synced" / "Best of"
+    for folder in (one, other):
+        folder.mkdir(parents=True)
+    first, second = _clip(one), _clip(other)
+    folders = [(data / "Synced", nextcloud.Place("https://cloud.example", "alex", "/"))]
+    server = Files({"/Trip/" + first.name: 7, "/Best of/" + second.name: 8})
+
+    nextcloud.sync(first, folders=folders, server=server)
+    views.save_view(second, {"longitude": 30.0, "latitude": 0.0, "fov": 75.0})
+    nextcloud.sync(second, folders=folders, server=server)
+
+    assert [file for _, (_, file, _) in server.sent] == [8]
+
+
+def test_a_file_replaced_on_the_server_is_found_again_by_its_path(synced):
+    clip, folders = synced
+    server = Files({"/" + clip.name: 7})
+    nextcloud.sync(clip, folders=folders, server=server)
+    server.ids["/" + clip.name] = 9   # deleted and uploaded again: a new id; the old one answers "not a sphere"
+
+    views.save_view(clip, {"longitude": 30.0, "latitude": 0.0, "fov": 75.0})
+    nextcloud.sync(clip, folders=folders, server=server)
+
+    assert [file for _, (_, file, _) in server.sent] == [9]
+    assert views.sync_state(clip)["nextcloud"]["file"] == 9
 
 
 def test_a_file_that_isnt_synced_or_a_server_that_isnt_linked_is_left_alone(synced, data, monkeypatch):
@@ -350,3 +401,20 @@ def test_a_secret_is_kept_replaced_found_and_forgotten_in_a_throwaway_keyring(tm
          'echo -n test | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1; "$0" -c "$1"',
          sys.executable, script], env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
     assert run.stdout.split("\n")[:3] == ["None", "second alex None", "1 None"], run.stderr
+
+
+def test_unlinking_says_whether_the_server_revoked_the_password(monkeypatch):
+    forgotten = []
+    monkeypatch.setattr(nextcloud.keyring, "lookup", lambda attributes, prompt=False: ("pw", {"user": "alex"}))
+    monkeypatch.setattr(nextcloud.keyring, "delete", lambda attributes: forgotten.append(attributes) or 1)
+    monkeypatch.setattr(nextcloud, "_request", lambda *a, **k: (200, b"{}"))
+    assert nextcloud.unlink("https://cloud.example") is True
+
+    def offline(*a, **k):
+        raise nextcloud.NextcloudError("couldn't reach https://cloud.example")
+
+    monkeypatch.setattr(nextcloud, "_request", offline)
+    # Forgotten here all the same; the password is left for the user to revoke on the server.
+    assert nextcloud.unlink("https://cloud.example") is False and len(forgotten) == 2
+    monkeypatch.setattr(nextcloud.keyring, "lookup", lambda attributes, prompt=False: None)
+    assert nextcloud.unlink("https://cloud.example") is None

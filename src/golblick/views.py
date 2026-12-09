@@ -143,12 +143,15 @@ def sync_state(path: str | Path) -> dict:
     return {k: dict(record[k]) if isinstance(record.get(k), dict) else {} for k in ("at", "synced", "nextcloud")}
 
 
-def remember_file(path: str | Path, server: str, file_id: int | None) -> None:
-    """Keep which file ``path`` is on a Nextcloud server, so it isn't looked up each time; None forgets it."""
+def remember_file(path: str | Path, server: str, file_id: int | None, remote: str | None = None) -> None:
+    """Keep which file ``path`` is on a Nextcloud server, and at what path there, so it isn't looked up each time.
+
+    None forgets it.
+    """
     def change(record: dict) -> None:
         record.pop("nextcloud", None)
         if file_id is not None:
-            record["nextcloud"] = {"server": server, "file": file_id}
+            record["nextcloud"] = {"server": server, "file": file_id, "remote": remote}
 
     _update(path, change)
 
