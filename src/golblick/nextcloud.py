@@ -10,7 +10,7 @@ The server is found from the sync client's own settings, which name each
 synced folder and where it is on the server, and hold no password.  Linking
 uses Nextcloud's Login Flow v2: the browser asks the user to approve, and the
 server gives golblick an app password of its own, which the user can revoke
-in Nextcloud's security settings.  It is kept in the desktop keyring
+in Nextcloud's security settings.  It is stored in the desktop keyring
 (:mod:`golblick.keyring`).  Standard library only, like :mod:`golblick.views`.
 """
 
@@ -226,7 +226,7 @@ def link(server: str, show: Callable[[str], object], cancelled: Callable[[], boo
     """Link to ``server`` with Nextcloud's Login Flow v2; the user name it was approved for.
 
     ``show`` is given the page where the user logs in and approves (open it in
-    their browser); this waits up to ``wait`` seconds for that, then keeps the
+    their browser); this waits up to ``wait`` seconds for that, then stores the
     app password in the keyring.
     """
     server = server_url(server)
@@ -239,7 +239,7 @@ def link(server: str, show: Callable[[str], object], cancelled: Callable[[], boo
         start = json.loads(raw) if status == 200 else None
         token, endpoint, login_page = start["poll"]["token"], start["poll"]["endpoint"], start["login"]
     except (ValueError, KeyError, TypeError) as exc:
-        raise NextcloudError(f"{server} didn't offer a login ({status}); is it a Nextcloud server?", status) from exc
+        raise NextcloudError(f"{server} didn't offer a login ({status}); is it really a Nextcloud server?", status) from exc
     show(login_page)
     body = urllib.parse.urlencode({"token": token}).encode()
     deadline = time.monotonic() + wait

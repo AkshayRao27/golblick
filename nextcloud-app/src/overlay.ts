@@ -398,7 +398,7 @@ export async function openSphere(fileId: number, etag: string, name = '', isVide
           remember('golblick-lock', on);
         });
       const steady = toggleButton(mdiVideoStabilization,
-        (on) => on ? 'Steadied: click for the camera\'s own movement' : 'Not steadied: click to steady',
+        (on) => on ? 'Steadied: click to disable steadying' : 'Not steadied: click to steady',
         steadyOn, (on) => {
           view?.setSteady(on);
           remember('golblick-steady', on);
@@ -790,7 +790,7 @@ function openingMenu(fileId: number, current: OpeningView, view: SphereView,
     }
     const { longitude, latitude, fov } = view.direction;
     send('PUT', { longitude, latitude, fov })
-      .then(() => { allowReset(true); say('It opens at this view now.'); })
+      .then(() => { allowReset(true); say('The file now opens facing this way.'); })
       .catch((e: Error) => say(`Not saved: ${e.message}`));
   });
   reset.addEventListener('click', () => {
@@ -800,7 +800,7 @@ function openingMenu(fileId: number, current: OpeningView, view: SphereView,
       .then((fallback) => {
         allowReset(false);
         if (fallback) view.look(fallback.longitude, fallback.latitude, fallback.fov);
-        say('It opens the default way again.');
+        say('The file now opens facing the way it was shot.');
       })
       .catch((e: Error) => say(`Not saved: ${e.message}`));
   });

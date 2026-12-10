@@ -40,7 +40,7 @@ def _human(size: float) -> str:
 def _require_vendor(path: str):
     vendor = detect(path)
     if vendor is None:
-        raise UnsupportedFile(f"{path}: no registered vendor recognises this file")
+        raise UnsupportedFile(f"{path}: golblick doesn't know how to read this file")
     return vendor
 
 
@@ -312,7 +312,7 @@ def _field_of_view(render, args, profile, image, lenses):
     A clip-on guard narrows what the lens sees, and the file does not say
     whether one was fitted, so ``auto`` asks the picture: the right angle is
     the one at which the two lenses agree where they overlap.  Undecided means
-    no guards, the camera's bare state.
+    no guards, i.e. the camera's bare state.
     """
     if args.field_of_view:
         return args.field_of_view, None
@@ -331,13 +331,13 @@ def _field_of_view(render, args, profile, image, lenses):
         return guarded, f"detected: the lenses agree at {guarded:.1f} degrees, not {bare:g}"
     if picked == bare:
         return bare, "none detected"
-    return bare, "undecided from this picture, so none assumed (--lens-guards on to override)"
+    return bare, "cannot be determined from this picture, so assumed none (--lens-guards on to override)"
 
 
 def _levelling(render, vendor, path: str, calibration, mode: str):
     """Pick a levelling route and say which one was used.
 
-    Two routes, and they are not equivalent.  The inertial one knows how the
+    Two non-equivalent routes: the inertial one knows how the
     camera was actually held, so it fixes pitch as well as roll -- but most
     files carry no inertial record, and the axis mapping is only measured for
     some cameras.  The calibration one corrects the sensor's mounting angle
@@ -1096,7 +1096,7 @@ def build_parser() -> argparse.ArgumentParser:
     linking = sub.add_parser(
         "link",
         help="keep views and trims of synced files on your Nextcloud server",
-        description="Links golblick to the Nextcloud server the Nextcloud desktop client syncs with: your browser asks you to log in and allow it, and the server gives golblick a password of its own, kept in the desktop keyring. From then on, where a synced photo or clip opens and a clip's trim are the same in golblick and in the server's golblick app. Needs the golblick app on the server.",
+        description="Links golblick to the Nextcloud server the Nextcloud desktop client syncs with: your browser asks you to log in and allow it, and the server gives golblick a password of its own, stored in the desktop keyring. From then on, where a synced photo or clip opens and a clip's trim are the same in golblick and in the server's golblick app. Needs the golblick app on the server.",
     )
     linking.add_argument("server", nargs="?", help="the server's address (default: the one the desktop client syncs with)")
     linking.add_argument("--forget", action="store_true", help="unlink, and revoke golblick's password on the server")

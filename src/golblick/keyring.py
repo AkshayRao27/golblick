@@ -160,7 +160,7 @@ _FIELDS = {1: "o", 2: "s", 3: "s", 4: "s", 5: "u", 6: "s", 7: "s", 8: "g"}
 
 def _session_socket(address: str | None) -> socket.socket:
     if not address:
-        raise KeyringError("no D-Bus session bus here, so no keyring to keep a password in")
+        raise KeyringError("no D-Bus session bus here, so no keyring to store a password in")
     for entry in address.split(";"):
         kind, _, params = entry.partition(":")
         if kind != "unix":
@@ -325,11 +325,11 @@ class _Keyring:
             if collection == "/":
                 result = self._prompt(waiting, 300)
                 if result is None:
-                    raise KeyringError("the keyring wasn't set up, so the password wasn't kept")
+                    raise KeyringError("the keyring wasn't set up, so the password wasn't stored")
                 collection = result[1]
         opened, waiting = self._service("Unlock", "ao", [collection])
         if collection not in opened and (waiting == "/" or self._prompt(waiting, 300) is None):
-            raise KeyringError("the keyring stayed locked, so the password wasn't kept")
+            raise KeyringError("the keyring stayed locked, so the password wasn't stored")
         return collection
 
     def store(self, label: str, attributes: dict[str, str], value: bytes) -> None:
@@ -338,7 +338,7 @@ class _Keyring:
         _, waiting = self.bus.call(_SERVICE, self._default(), "org.freedesktop.Secret.Collection", "CreateItem",
                                    "a{sv}(oayays)b", properties, (self.session, b"", value, "text/plain"), True)
         if waiting != "/" and self._prompt(waiting, 300) is None:
-            raise KeyringError("the keyring stayed locked, so the password wasn't kept")
+            raise KeyringError("the keyring stayed locked, so the password wasn't stored")
 
     def delete(self, item: str) -> None:
         (waiting,) = self.bus.call(_SERVICE, item, "org.freedesktop.Secret.Item", "Delete")
@@ -353,7 +353,7 @@ def store(label: str, attributes: dict[str, str], secret: str) -> None:
 
 
 def ready() -> None:
-    """Unlock the keyring, asking the user if it's locked, so a password can be kept in it now."""
+    """Unlock the keyring, asking the user if it's locked, so a password can be stored in it now."""
     with _Bus() as bus:
         _Keyring(bus)._default()
 

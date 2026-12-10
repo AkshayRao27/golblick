@@ -480,7 +480,7 @@ def test_orbis_is_in_the_menu_only_when_it_is_installed_and_opens_the_clip(playe
     # Orbis takes only the file, so a trim made here is said not to go with it.
     views.save_trim(clip, (1.0, 3.0))
     edit.trigger()
-    assert said[-1] == "Opening in Orbis Reframe, with the whole video."
+    assert said[-1] == "Opening the full video in Orbis Reframe."
 
 
 # -- The controls fading ----------------------------------------------------------------

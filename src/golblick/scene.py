@@ -221,7 +221,7 @@ def video_scene(path: str | Path, size: int | None = None) -> VideoScene:
     path = str(path)
     vendor = detect(path)
     if vendor is None:
-        raise UnsupportedFile(f"{path}: not a file golblick knows")
+        raise UnsupportedFile(f"{path}: golblick doesn't know how to read this file")
     clip = video.open_clip(vendor, path)
     size = size or clip.size // 2
     info = vendor.describe(path)

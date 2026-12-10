@@ -396,7 +396,7 @@ def test_a_password_the_keyring_wont_keep_is_revoked_and_a_locked_keyring_stops_
     monkeypatch.setattr(keyring, "lookup", lambda attributes, prompt=False: None)
 
     def refuse(label, attributes, secret):
-        raise keyring.KeyringError("the keyring stayed locked, so the password wasn't kept")
+        raise keyring.KeyringError("the keyring stayed locked, so the password wasn't stored")
 
     monkeypatch.setattr(keyring, "store", refuse)
     with pytest.raises(keyring.KeyringError):
@@ -407,7 +407,7 @@ def test_a_password_the_keyring_wont_keep_is_revoked_and_a_locked_keyring_stops_
     _Handler.seen = []
 
     def locked():
-        raise keyring.KeyringError("the keyring stayed locked, so the password wasn't kept")
+        raise keyring.KeyringError("the keyring stayed locked, so the password wasn't stored")
 
     monkeypatch.setattr(keyring, "ready", locked)
     with pytest.raises(keyring.KeyringError):

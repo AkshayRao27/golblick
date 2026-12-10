@@ -1322,7 +1322,7 @@ def _controls(view: SphereView, path: Path, say, link: _Link | None = None) -> Q
                     say(f"Orbis Reframe didn't start: {error.strerror or error}", 6.0)
                     return
                 # Orbis takes a file and nothing more, so a trim made here can't go with it.
-                say("Opening in Orbis Reframe, with the whole video." if load_trim(path) is not None
+                say("Opening the full video in Orbis Reframe." if load_trim(path) is not None
                     else "Opening in Orbis Reframe.")
 
             edit.triggered.connect(hand_over)
@@ -1339,7 +1339,7 @@ def _controls(view: SphereView, path: Path, say, link: _Link | None = None) -> Q
     def keep() -> None:
         save_view(path, {"longitude": view.longitude, "latitude": view.latitude, "fov": view.fov})
         reset.setEnabled(True)
-        say("It opens at this view now.")
+        say("The file now opens facing this way.")
         if link is not None:
             link.sync(edited=True)
 
@@ -1347,7 +1347,7 @@ def _controls(view: SphereView, path: Path, say, link: _Link | None = None) -> Q
         save_view(path, None)
         reset.setEnabled(False)
         view.look(0.0, 0.0, 75.0)
-        say("It opens the default way again.")
+        say("The file now opens facing the way it was shot.")
         if link is not None:
             link.sync(edited=True)
 
@@ -1380,7 +1380,7 @@ def _controls(view: SphereView, path: Path, say, link: _Link | None = None) -> Q
             if offer_double_click(command, view.window()):
                 line.setVisible(False)
                 double.setVisible(False)
-                say("Double-clicking a .insp or .insv opens it in golblick now.")
+                say("Double-clicking a .insp or .insv will now open it in golblick.")
 
         double.triggered.connect(set_up)
     for button in [*buttons, full, more]:
@@ -1643,7 +1643,7 @@ def _video_controls(view: VideoView) -> QWidget:
 
         def steadying_changed() -> None:
             steady.setChecked(view.steady)
-            steady.setToolTip("Steadied: click for the camera's own movement" if view.steady
+            steady.setToolTip("Steadied: click to disable steadying" if view.steady
                               else "Not steadied: click to steady")
             lock.setChecked(view.lock)
             lock.setToolTip("Direction locked: click to follow the camera's turns" if view.lock
