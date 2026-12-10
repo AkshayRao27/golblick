@@ -20,7 +20,9 @@ VID_20260227_142557_00_005.insv    master, two HEVC fisheye streams
 LRV_20260227_142557_01_005.lrv     proxy, one low-bitrate H.264 stream
 ```
 
-The `.lrv` is the same two fisheye circles at low resolution, so while the `.insv` is there it's just taking up space. If the `.insv` gets deleted, though, the `.lrv` is all that's left of that clip, and nothing tells you. `triage` finds those clips. It goes by filename, so it's quick on a whole photo library, and it doesn't change or delete anything:
+The ONE R writes each lens to a master of its own (`VID_…_00_….insv` and `VID_…_10_….insv`) and names its proxy `LRV_…_11_….insv`.
+
+The proxy is the same two fisheye circles at low resolution, so while the master is there it's just taking up space. If the master gets deleted, though, the proxy is all that's left of that clip, and nothing tells you. `triage` finds those clips. It goes by filename, so it's quick on a whole photo library, and it doesn't change or delete anything:
 
 ```sh
 $ golblick triage ~/Photos/Trips

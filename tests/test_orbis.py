@@ -116,6 +116,8 @@ def test_an_entry_that_takes_no_file_is_not_used(desktop):
     ("VID_20260101_120000_00_003.insv", "Insta360 X3", False),
     # Not the original.
     ("LRV_20260101_120000_01_004.lrv", "Insta360 X5", False),
+    # A proxy that keeps the .insv extension, as the ONE R's does.
+    ("LRV_20260101_120000_11_006.insv", "Insta360 X5", False),
     # Not a video.
     ("IMG_20260101_120000_00_005.insp", "Insta360 X5", False),
 ])

@@ -18,6 +18,23 @@ def test_pairs_master_with_proxy(tmp_path):
     assert report.at_risk_bytes == 0
 
 
+def test_a_proxy_named_insv_is_still_the_proxy(tmp_path):
+    """The ONE R writes a lens per file and names its proxy LRV_..._11_....insv."""
+    _touch(tmp_path / "VID_20200809_163437_00_026.insv", 4096)
+    _touch(tmp_path / "VID_20200809_163437_10_026.insv", 4096)
+    _touch(tmp_path / "LRV_20200809_163437_11_026.insv", 512)
+    _touch(tmp_path / "LRV_20200810_101010_11_027.insv", 256)
+
+    report = triage.scan(tmp_path)
+
+    assert sorted((len(c.masters), len(c.proxies), c.status) for c in report.clips) == [
+        (0, 1, triage.ORPHAN_PROXY),
+        (2, 1, triage.PAIRED),
+    ]
+    assert report.redundant_bytes == 512
+    assert report.at_risk_bytes == 256
+
+
 def test_proxy_without_master_is_an_orphan(tmp_path):
     _touch(tmp_path / "LRV_20260228_112240_01_006.lrv", 2048)
 

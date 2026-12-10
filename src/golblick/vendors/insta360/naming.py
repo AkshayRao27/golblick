@@ -7,6 +7,15 @@ video clip::
     LRV_20260227_142557_01_005.lrv     proxy, one low-bitrate H.264 stream
     IMG_20260314_090809_00_007.insp    still
 
+The ONE R writes each lens to a file of its own, and its proxy keeps the
+``.insv`` extension::
+
+    VID_20200809_163437_00_026.insv    master, lens 0
+    VID_20200809_163437_10_026.insv    master, lens 1
+    LRV_20200809_163437_11_026.insv    proxy
+
+so the prefix, not the extension, says which file is the proxy.
+
 Sequence numbers restart, so the timestamp and sequence together identify a clip
 only *within a directory*.
 """
@@ -54,8 +63,9 @@ def classify(path: Path) -> AssetInfo | None:
     if match is None:
         return None
     extension = match["extension"].lower()
+    role = PROXY if match["prefix"].upper() == "LRV" else _ROLES[extension]
     return AssetInfo(
-        role=_ROLES[extension],
+        role=role,
         group=f"{match['stamp']}_{match['sequence']}",
         vendor="insta360",
         extension=extension,
