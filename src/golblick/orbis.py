@@ -5,6 +5,7 @@ integrated by Gear Lever or AppImageLauncher counts as installed, as does the
 .deb; failing that, ``orbis-reframe`` on the PATH (the tarball's launcher).
 """
 
+import json
 import os
 import re
 import shlex
@@ -16,10 +17,11 @@ from . import vendors
 from .errors import GolblickError
 from .triage import MASTER
 
-#: The cameras whose originals Orbis Reframe 0.11.0 opened.  It refused the OneR and
-#: the X3 ("expected 2 fisheye video streams, found 1"); its own docs call the OneR
-#: not planned and the X3 not yet supported.
-MODELS = frozenset({"Insta360 X5"})
+#: The cameras whose originals Orbis Reframe opens, each with the first version that does.
+#: The X5 from the start.  The OneR from the first release after 0.12.0: 0.11.0 and 0.12.0
+#: refused it ("expected 2 fisheye video streams, found 1"), and its 5.7K takes were added
+#: after 0.12.0.  The X3 is still refused.
+MODELS = {"Insta360 X5": (0, 0, 0), "Insta360 OneR": (0, 12, 1)}
 
 #: How both Orbis's own desktop entry and Gear Lever's copy of it name the window.
 _WINDOW_CLASS = "orbis-reframe"
@@ -59,16 +61,68 @@ def opens(path: str | Path) -> bool:
     if asset is None or asset.role != MASTER:
         return False
     try:
-        return vendor.describe(path)["model"] in MODELS
+        model = vendor.describe(path)["model"]
     except (GolblickError, OSError):
         return False
+    if model not in MODELS:
+        return False
+    return MODELS[model] == (0, 0, 0) or (version() or (0, 0, 0)) >= MODELS[model]
+
+
+def version() -> tuple[int, int, int] | None:
+    """The installed Orbis Reframe's version, from its ``--version``; None if it isn't installed or doesn't say.
+
+    An AppImage takes a moment to start, so the answer is kept in the cache
+    until the program's size or time changes, as it does when it's updated.
+    """
+    argv = command("--version")
+    if argv is None:
+        return None
+    key = json.dumps([[word, *_stamp(word)] for word in argv])
+    cache = _cache_path()
+    try:
+        kept = json.loads(cache.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        kept = {}
+    if isinstance(kept, dict) and key in kept:
+        return tuple(kept[key]) if kept[key] else None
+    try:
+        run = subprocess.run(argv, env=_environment(), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None   # not kept: it may start next time
+    found = re.search(r"orbis-reframe (\d+)\.(\d+)\.(\d+)", run.stdout)
+    answer = [int(part) for part in found.groups()] if found else None
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps({key: answer}), encoding="utf-8")
+    except OSError:
+        pass
+    return tuple(answer) if answer else None
 
 
 def launch(argv: list[str]) -> None:
     """Start Orbis Reframe on its own, so it outlives this window."""
-    environment = {key: value for key, value in os.environ.items() if key not in _APPIMAGE_VARIABLES}
-    subprocess.Popen(argv, env=environment, start_new_session=True, stdin=subprocess.DEVNULL,
+    subprocess.Popen(argv, env=_environment(), start_new_session=True, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _environment() -> dict[str, str]:
+    return {key: value for key, value in os.environ.items() if key not in _APPIMAGE_VARIABLES}
+
+
+def _stamp(word: str) -> list[int]:
+    """A file's size and time, so an updated program is asked again; nothing for a word that isn't one."""
+    try:
+        status = os.stat(word) if os.path.isabs(word) else None
+    except OSError:
+        return []
+    return [status.st_size, status.st_mtime_ns] if status else []
+
+
+def _cache_path() -> Path:
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return cache / "golblick" / "orbis-version.json"
 
 
 def _application_dirs() -> list[Path]:

@@ -27,6 +27,7 @@ def desktop(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(home))
     monkeypatch.setenv("XDG_DATA_DIRS", str(system))
     monkeypatch.setenv("PATH", f"{programs}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     return home / "applications", system / "applications", programs
 
 
@@ -109,9 +110,17 @@ def test_an_entry_that_takes_no_file_is_not_used(desktop):
     assert orbis.command("/v/a.insv") == [str(programs / "orbis-reframe"), "/v/a.insv"]
 
 
+def versioned(path, version, calls):
+    """A stand-in Orbis that answers --version, and notes each time it's run."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\necho "orbis-reframe {version}"\n')
+    path.chmod(0o755)
+    return path
+
+
 @pytest.mark.parametrize("name, model, offered", [
     ("VID_20260101_120000_00_001.insv", "Insta360 X5", True),
-    # Orbis 0.11.0 refused these: one lens stream in the file.
+    # One lens stream in the file: Orbis up to 0.12.0 refused it, and here there's no Orbis to ask.
     ("VID_20260101_120000_00_002.insv", "Insta360 OneR", False),
     ("VID_20260101_120000_00_003.insv", "Insta360 X3", False),
     # Not the original.
@@ -121,10 +130,55 @@ def test_an_entry_that_takes_no_file_is_not_used(desktop):
     # Not a video.
     ("IMG_20260101_120000_00_005.insp", "Insta360 X5", False),
 ])
-def test_it_is_offered_for_the_originals_of_the_cameras_orbis_opens(tmp_path, name, model, offered):
+def test_it_is_offered_for_the_originals_of_the_cameras_orbis_opens(desktop, tmp_path, name, model, offered):
     clip = write_file(tmp_path / name, [(METADATA, model_record(model))], leading=b"\x00\x00\x00\x18ftypmp42")
 
     assert orbis.opens(clip) is offered
+
+
+@pytest.mark.parametrize("version, offered", [("0.11.0", False), ("0.12.0", False), ("0.12.1", True),
+                                              ("0.13.0", True), ("1.0.0", True)])
+def test_a_one_r_clip_is_offered_once_orbis_is_newer_than_0_12_0(desktop, tmp_path, version, offered):
+    home, _, _ = desktop
+    calls = tmp_path / "calls"
+    appimage = versioned(tmp_path / "AppImages" / "orbis.appimage", version, calls)
+    entry(home, "orbisreframe.desktop", f"env DESKTOPINTEGRATION=1 {appimage} %f")
+    one_r = write_file(tmp_path / "VID_20260101_120000_00_002.insv", [(METADATA, model_record("Insta360 OneR"))],
+                       leading=b"\x00\x00\x00\x18ftypmp42")
+    x5 = write_file(tmp_path / "VID_20260101_120000_00_001.insv", [(METADATA, model_record("Insta360 X5"))],
+                    leading=b"\x00\x00\x00\x18ftypmp42")
+
+    assert orbis.opens(x5) is True
+    assert not calls.exists()   # every Orbis opens the X5's: no need to ask which it is
+    assert orbis.opens(one_r) is offered
+    assert calls.read_text() == "--version\n"
+
+
+def test_the_version_is_asked_once_until_orbis_is_updated(desktop, tmp_path):
+    home, _, _ = desktop
+    calls = tmp_path / "calls"
+    appimage = versioned(tmp_path / "orbis.appimage", "0.12.0", calls)
+    entry(home, "orbisreframe.desktop", f"{appimage} %f")
+
+    assert orbis.version() == (0, 12, 0)
+    assert orbis.version() == (0, 12, 0)
+    assert calls.read_text().count("--version") == 1
+
+    # An update replaces the file, so its time changes, and it's asked again.
+    versioned(appimage, "0.13.0", calls)
+    assert orbis.version() == (0, 13, 0)
+    assert calls.read_text().count("--version") == 2
+
+
+def test_an_orbis_that_doesnt_say_its_version_counts_as_one_that_opens_only_the_x5(desktop, tmp_path):
+    home, _, _ = desktop
+    silent = program(tmp_path / "orbis.appimage")
+    entry(home, "orbisreframe.desktop", f"{silent} %f")
+    one_r = write_file(tmp_path / "VID_20260101_120000_00_002.insv", [(METADATA, model_record("Insta360 OneR"))],
+                       leading=b"\x00\x00\x00\x18ftypmp42")
+
+    assert orbis.version() is None
+    assert orbis.opens(one_r) is False
 
 
 def test_a_file_without_a_trailer_is_not_offered(tmp_path):
