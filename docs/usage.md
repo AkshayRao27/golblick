@@ -181,6 +181,8 @@ To keep only part of a clip, choose **Trim** in the bar's **⋮** menu. The play
 
 If the Nextcloud desktop client syncs your photos and your server has the golblick app, **Link to Nextcloud** in the **⋮** menu (or `golblick link`) keeps opening views and trims of synced files on the server, so a clip trimmed here plays trimmed in Nextcloud and the other way round. Your browser asks you to log in and allow golblick; the server then gives golblick a password of its own, kept in your desktop keyring, which you can revoke in Nextcloud's security settings. The server is the one the desktop client syncs with, so there's nothing to set up. Offline, changes are kept on this computer and sent the next time the file is opened; if a file was changed in both places, the newer change wins. **Unlink from Nextcloud** (or `golblick link --forget`) unlinks and revokes the password.
 
+If [Orbis Reframe](https://github.com/Schabo/orbis-reframe) is installed, **Edit in Orbis Reframe** in the **⋮** menu opens the clip there, to edit and reframe it. Orbis gets the whole clip, not a trim made here. It's offered for X5 clips only, since Orbis doesn't open the OneR's or X3's.
+
 To open photos and videos by double-clicking them, run this once:
 
 ```sh

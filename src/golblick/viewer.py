@@ -1309,6 +1309,24 @@ def _controls(view: SphereView, path: Path, say, link: _Link | None = None) -> Q
         view.trim_changed.connect(trimmable)
         view.trimming_changed.connect(trimmable)
 
+        from . import orbis
+
+        editor = orbis.command(path)
+        if editor is not None and orbis.opens(path):
+            edit = menu.addAction(_icon("open_in_new"), "Edit in Orbis Reframe")
+
+            def hand_over() -> None:
+                try:
+                    orbis.launch(editor)
+                except OSError as error:
+                    say(f"Orbis Reframe didn't start: {error.strerror or error}", 6.0)
+                    return
+                # Orbis takes a file and nothing more, so a trim made here can't go with it.
+                say("Opening in Orbis Reframe, with the whole video." if load_trim(path) is not None
+                    else "Opening in Orbis Reframe.")
+
+            edit.triggered.connect(hand_over)
+
     def show_menu() -> None:
         # Upwards: the bar sits along the bottom of the window.
         from PySide6.QtCore import QPoint

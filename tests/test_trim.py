@@ -454,6 +454,35 @@ def test_trim_is_in_the_menu_once_the_clip_has_loaded(player, tmp_path):
     assert view.trimming and not trim.isEnabled()
 
 
+def test_orbis_is_in_the_menu_only_when_it_is_installed_and_opens_the_clip(player, data, monkeypatch):
+    from PySide6.QtWidgets import QMenu
+
+    from golblick import orbis, viewer
+
+    clip = _clip(data)
+    said, started = [], []
+    monkeypatch.setattr(orbis, "launch", started.append)
+    monkeypatch.setattr(orbis, "opens", lambda path: path == clip)
+
+    def item(installed):
+        monkeypatch.setattr(orbis, "command", lambda path: ["orbis-reframe", str(path)] if installed else None)
+        bar = viewer._controls(viewer.VideoView(), clip, lambda text, *a: said.append(text))
+        return next((a for a in bar.findChild(QMenu).actions() if a.text() == "Edit in Orbis Reframe"), None)
+
+    assert item(installed=False) is None
+    monkeypatch.setattr(orbis, "opens", lambda path: False)
+    assert item(installed=True) is None
+    monkeypatch.setattr(orbis, "opens", lambda path: path == clip)
+
+    edit = item(installed=True)
+    edit.trigger()
+    assert started == [["orbis-reframe", str(clip)]] and said[-1] == "Opening in Orbis Reframe."
+    # Orbis takes only the file, so a trim made here is said not to go with it.
+    views.save_trim(clip, (1.0, 3.0))
+    edit.trigger()
+    assert said[-1] == "Opening in Orbis Reframe, with the whole video."
+
+
 # -- The controls fading ----------------------------------------------------------------
 
 
