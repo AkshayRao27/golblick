@@ -352,6 +352,12 @@ def store(label: str, attributes: dict[str, str], secret: str) -> None:
         _Keyring(bus).store(label, attributes, secret.encode())
 
 
+def ready() -> None:
+    """Unlock the keyring, asking the user if it's locked, so a password can be kept in it now."""
+    with _Bus() as bus:
+        _Keyring(bus)._default()
+
+
 def lookup(attributes: dict[str, str], prompt: bool = False) -> tuple[str, dict[str, str]] | None:
     """The secret kept under ``attributes``, with all the attributes it was kept under; or None.
 

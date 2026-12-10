@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import configparser
+import email.utils
 import json
 import math
 import os
@@ -124,13 +125,18 @@ def place(path: str | Path, folders: list[tuple[Path, Place]] | None = None) -> 
 
 
 def _request(url: str, method: str = "GET", body: bytes | None = None, headers: dict | None = None,
-             timeout: float = 10.0) -> tuple[int, bytes]:
+             timeout: float = 10.0, date: list | None = None) -> tuple[int, bytes]:
+    """The server's status and body; ``date``, if given, gets the answer's Date header."""
     request = urllib.request.Request(url, data=body, method=method,
                                      headers={"User-Agent": _AGENT, **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as answer:
+            if date is not None:
+                date.append(answer.headers.get("Date"))
             return answer.status, answer.read()
     except urllib.error.HTTPError as exc:
+        if date is not None and exc.headers is not None:
+            date.append(exc.headers.get("Date"))
         return exc.code, exc.read()
     except (urllib.error.URLError, OSError) as exc:
         raise NextcloudError(f"couldn't reach {url.split('/index.php')[0]}: {getattr(exc, 'reason', exc)}") from exc
@@ -144,6 +150,8 @@ class Server:
         token = base64.b64encode(f"{login}:{password}".encode()).decode()
         # OCS-APIRequest tells Nextcloud this isn't a browser page, so a write needs no CSRF token.
         self.headers = {"Authorization": f"Basic {token}", "OCS-APIRequest": "true", "Accept": "application/json"}
+        # The server's clock less this computer's, in seconds, from its last answer; None before one.
+        self.offset: float | None = None
 
     def _call(self, method: str, path: str, body: dict | None = None) -> dict:
         headers = dict(self.headers)
@@ -151,7 +159,11 @@ class Server:
         if body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
-        status, raw = _request(f"{self.url}/index.php/apps/golblick{path}", method, data, headers, self.timeout)
+        date: list = []
+        sent = time.time()
+        status, raw = _request(f"{self.url}/index.php/apps/golblick{path}", method, data, headers, self.timeout,
+                               date)
+        self._clock(date[0] if date else None, sent, time.time())
         if status == 401:
             raise NextcloudError(f"{self.url} no longer accepts golblick's password; link it again", status)
         if status >= 400:
@@ -165,6 +177,14 @@ class Server:
         except ValueError as exc:
             raise NextcloudError(f"{self.url} didn't answer as the golblick app does; is it installed?",
                                  status) from exc
+
+    def _clock(self, date: str | None, sent: float, received: float) -> None:
+        try:
+            at = email.utils.parsedate_to_datetime(date).timestamp()
+        except (TypeError, ValueError):
+            return
+        # Date counts whole seconds: the middle of its second, against the middle of the request.
+        self.offset = at + 0.5 - (sent + received) / 2
 
     def file_id(self, where: Place) -> int:
         """The server's id for the file at ``where``."""
@@ -210,6 +230,10 @@ def link(server: str, show: Callable[[str], object], cancelled: Callable[[], boo
     app password in the keyring.
     """
     server = server_url(server)
+    attributes = _keyring_attributes(server)
+    # Opened before the login, so a password the server makes always has somewhere to go.
+    keyring.ready()
+    previous = keyring.lookup(attributes, prompt=True)
     status, raw = _request(f"{server}/index.php/login/v2", "POST", b"")
     try:
         start = json.loads(raw) if status == 200 else None
@@ -225,11 +249,28 @@ def link(server: str, show: Callable[[str], object], cancelled: Callable[[], boo
         status, raw = _request(endpoint, "POST", body, {"Content-Type": "application/x-www-form-urlencoded"})
         if status == 200:
             got = json.loads(raw)
-            keyring.store(f"golblick: Nextcloud at {urllib.parse.urlsplit(server).netloc}",
-                          {**_keyring_attributes(server), "user": got["loginName"]}, got["appPassword"])
+            try:
+                keyring.store(f"golblick: Nextcloud at {urllib.parse.urlsplit(server).netloc}",
+                              {**attributes, "user": got["loginName"]}, got["appPassword"])
+            except keyring.KeyringError:
+                _revoke(Server(server, got["loginName"], got["appPassword"]))
+                raise
+            # The password this one replaces in the keyring would otherwise stay valid, unseen, on the server.
+            if previous is not None and previous[0] != got["appPassword"]:
+                _revoke(Server(server, previous[1].get("user", ""), previous[0]))
             return got["loginName"]
         time.sleep(every)
     raise NextcloudError("the login wasn't approved in time")
+
+
+def _revoke(linked: Server) -> bool:
+    """Ask the server to revoke ``linked``'s app password: whether it's gone (401: it already was)."""
+    try:
+        status, _ = _request(f"{linked.url}/ocs/v2.php/core/apppassword", "DELETE", None, linked.headers,
+                             linked.timeout)
+    except NextcloudError:
+        return False
+    return status < 400 or status == 401
 
 
 def unlink(server: str) -> bool | None:
@@ -240,13 +281,9 @@ def unlink(server: str) -> bool | None:
     linked = connect(server, prompt=True)
     if linked is None:
         return None
-    try:
-        status, _ = _request(f"{linked.url}/ocs/v2.php/core/apppassword", "DELETE", None, linked.headers)
-    except NextcloudError:
-        status = None
+    revoked = _revoke(linked)
     keyring.delete(_keyring_attributes(server))
-    # 401: already revoked there.
-    return status is not None and (status < 400 or status == 401)
+    return revoked
 
 
 def connect(server: str, prompt: bool = False) -> Server | None:
@@ -326,8 +363,12 @@ def sync(path: str | Path, heading: float = 0.0, folders: list[tuple[Path, Place
     changed = set()
     can_set = bool(info.get("canSetView"))
     at, synced = state["at"], state["synced"]
+    # The server's times are by its clock: counted on this computer's, so a clock that's off here
+    # doesn't decide which change is newer.
+    offset = getattr(server, "offset", None) or 0.0
 
     def settle(kind: str, local, remote, remote_at: float, send: Callable, keep: Callable, same) -> None:
+        remote_at = remote_at - offset if remote_at else 0.0
         local_at = float(at.get(kind) or 0.0)
         pending = local_at > float(synced.get(kind) or 0.0)
         if pending and not can_set:
@@ -336,7 +377,8 @@ def sync(path: str | Path, heading: float = 0.0, folders: list[tuple[Path, Place
             send(local)
             keep(local, local_at)
             return
-        if not same(local, remote) or local_at != remote_at:
+        # Within 2 s is the same time: the offset is measured to about a second, afresh each time.
+        if not same(local, remote) or abs(local_at - remote_at) > 2.0:
             keep(remote, remote_at)
             if not same(local, remote):
                 changed.add(kind)

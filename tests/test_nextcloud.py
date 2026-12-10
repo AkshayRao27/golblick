@@ -5,6 +5,7 @@ local HTTP server for the login and WebDAV, and the keyring test runs its own
 throwaway keyring on a private session bus, with HOME pointing elsewhere.
 """
 
+import base64
 import json
 import os
 import shutil
@@ -120,6 +121,7 @@ class FakeServer:
         self.can_set, self.video, self.times = can_set, video, times
         self.sent = []
         self.lookups = 0
+        self.offset = 0.0   # the server's clock less this computer's
 
     def file_id(self, where):
         self.lookups += 1
@@ -139,12 +141,12 @@ class FakeServer:
 
     def set_view(self, file_id, view):
         self.sent.append(("view", view))
-        self.view, self.view_at = view, time.time()
+        self.view, self.view_at = view, time.time() + self.offset
         return {}
 
     def set_trim(self, file_id, trim):
         self.sent.append(("trim", trim))
-        self.trim, self.trim_at = trim, time.time()
+        self.trim, self.trim_at = trim, time.time() + self.offset
         return {}
 
 
@@ -209,6 +211,26 @@ def test_an_older_server_without_times_or_trims_takes_changes_from_here_and_keep
     nextcloud.sync(clip, folders=folders, server=server)
     assert server.sent == [("view", {"longitude": 20.0, "latitude": 0.0, "fov": 75.0})]
     assert views.load_trim(clip) == (1.0, 2.0)
+
+
+def test_a_clock_off_by_an_hour_here_doesnt_decide_which_change_is_newer(synced):
+    clip, folders = synced
+    now = time.time()
+    # This computer an hour slow: the web's change, from a minute ago, is kept by this computer's clock,
+    # so a change made here after it is still sent.
+    slow = FakeServer(trim=(1.0, 5.0), trim_at=now + 3600 - 60)
+    slow.offset = 3600.0
+    assert nextcloud.sync(clip, folders=folders, server=slow) == {"trim"}
+    views.save_trim(clip, (2.0, 6.0))
+    nextcloud.sync(clip, folders=folders, server=slow)
+    assert slow.sent == [("trim", (2.0, 6.0))]
+
+    # An hour fast: a change made here offline ten minutes ago loses to the web's from a minute ago.
+    views.save_trim(clip, (3.0, 7.0), at=now + 3600 - 600)
+    fast = FakeServer(trim=(4.0, 8.0), trim_at=now - 60)
+    fast.offset = -3600.0
+    assert nextcloud.sync(clip, folders=folders, server=fast) == {"trim"}
+    assert fast.sent == [] and views.load_trim(clip) == (4.0, 8.0)
 
 
 class Files(FakeServer):
@@ -320,18 +342,31 @@ class _Handler(BaseHTTPRequestHandler):
         type(self).seen.append(("PUT", self.path, self.headers, self._body()))
         self._answer(200, {"view": {}})
 
+    def do_DELETE(self):
+        type(self).seen.append(("DELETE", self.path, self.headers, self._body()))
+        self._answer(200, {})
+
+    def date_time_string(self, timestamp=None):
+        return super().date_time_string(time.time() + type(self).ahead)
+
 
 @pytest.fixture
 def http_server():
-    _Handler.seen, _Handler.polls = [], 0
+    _Handler.seen, _Handler.polls, _Handler.ahead = [], 0, 0.0
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_address[1]}"
     server.shutdown()
 
 
+def _basic(login, password):
+    return "Basic " + base64.b64encode(f"{login}:{password}".encode()).decode()
+
+
 def test_linking_waits_for_the_browser_and_keeps_the_app_password_in_the_keyring(http_server, monkeypatch):
     kept = {}
+    monkeypatch.setattr(keyring, "ready", lambda: None)
+    monkeypatch.setattr(keyring, "lookup", lambda attributes, prompt=False: None)
     monkeypatch.setattr(keyring, "store", lambda label, attributes, secret: kept.update(
         label=label, attributes=attributes, secret=secret))
     shown = []
@@ -341,6 +376,51 @@ def test_linking_waits_for_the_browser_and_keeps_the_app_password_in_the_keyring
     assert kept["secret"] == "app-pw"
     assert kept["attributes"] == {"application": "golblick", "kind": "nextcloud", "server": http_server,
                                   "user": "alex"}
+    assert not [r for r in _Handler.seen if r[0] == "DELETE"]
+
+
+def test_linking_again_revokes_the_password_it_replaces(http_server, monkeypatch):
+    monkeypatch.setattr(keyring, "ready", lambda: None)
+    monkeypatch.setattr(keyring, "lookup", lambda attributes, prompt=False: ("old-pw", {"user": "alex"}))
+    monkeypatch.setattr(keyring, "store", lambda label, attributes, secret: None)
+
+    nextcloud.link(http_server, lambda page: None, every=0.01)
+    deletes = [r for r in _Handler.seen if r[0] == "DELETE"]
+    assert [(r[1], r[2]["Authorization"]) for r in deletes] == [("/ocs/v2.php/core/apppassword",
+                                                                 _basic("alex", "old-pw"))]
+
+
+def test_a_password_the_keyring_wont_keep_is_revoked_and_a_locked_keyring_stops_before_the_login(
+        http_server, monkeypatch):
+    monkeypatch.setattr(keyring, "ready", lambda: None)
+    monkeypatch.setattr(keyring, "lookup", lambda attributes, prompt=False: None)
+
+    def refuse(label, attributes, secret):
+        raise keyring.KeyringError("the keyring stayed locked, so the password wasn't kept")
+
+    monkeypatch.setattr(keyring, "store", refuse)
+    with pytest.raises(keyring.KeyringError):
+        nextcloud.link(http_server, lambda page: None, every=0.01)
+    deletes = [r for r in _Handler.seen if r[0] == "DELETE"]
+    assert [r[2]["Authorization"] for r in deletes] == [_basic("alex", "app-pw")]
+
+    _Handler.seen = []
+
+    def locked():
+        raise keyring.KeyringError("the keyring stayed locked, so the password wasn't kept")
+
+    monkeypatch.setattr(keyring, "ready", locked)
+    with pytest.raises(keyring.KeyringError):
+        nextcloud.link(http_server, lambda page: None, every=0.01)
+    assert _Handler.seen == []   # no login started, so no password made
+
+
+def test_the_servers_clock_is_read_from_its_answers(http_server):
+    _Handler.ahead = 3600.0
+    server = nextcloud.Server(http_server, "alex", "app-pw")
+    assert server.offset is None
+    server.set_view(1634, {"longitude": 1.0, "latitude": 2.0, "fov": None})
+    assert abs(server.offset - 3600.0) < 1.5
 
 
 def test_the_server_is_asked_with_golblicks_password_and_as_an_api_client(http_server):
