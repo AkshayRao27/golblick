@@ -1,4 +1,4 @@
-"""Orbis Reframe, a 360° video editor: whether it is installed, which clips it opens, and opening one.
+"""Orbis Reframe, a 360° video editor: whether it is installed, which version, and opening a clip in it.
 
 Found the way the desktop finds it, by its desktop entry, so an AppImage
 integrated by Gear Lever or AppImageLauncher counts as installed, as does the
@@ -14,14 +14,7 @@ import subprocess
 from pathlib import Path
 
 from . import vendors
-from .errors import GolblickError
 from .triage import MASTER
-
-#: The cameras whose originals Orbis Reframe opens, each with the first version that does.
-#: The X5 from the start.  The OneR from the first release after 0.12.0: 0.11.0 and 0.12.0
-#: refused it ("expected 2 fisheye video streams, found 1"), and its 5.7K takes were added
-#: after 0.12.0.  The X3 is still refused.
-MODELS = {"Insta360 X5": (0, 0, 0), "Insta360 OneR": (0, 12, 1)}
 
 #: How both Orbis's own desktop entry and Gear Lever's copy of it name the window.
 _WINDOW_CLASS = "orbis-reframe"
@@ -53,20 +46,17 @@ def command(path: str | Path) -> list[str] | None:
 
 
 def opens(path: str | Path) -> bool:
-    """True if ``path`` is the original of a clip from a camera Orbis Reframe opens."""
+    """True if ``path`` is a camera's original clip, to offer to Orbis Reframe.
+
+    Any camera's: the cameras Orbis opens grow with each release, and it says
+    itself when it can't open one.  A proxy isn't offered; the original is
+    the one to edit.
+    """
     vendor = vendors.detect(path)
     if vendor is None:
         return False
     asset = vendor.classify(Path(path))
-    if asset is None or asset.role != MASTER:
-        return False
-    try:
-        model = vendor.describe(path)["model"]
-    except (GolblickError, OSError):
-        return False
-    if model not in MODELS:
-        return False
-    return MODELS[model] == (0, 0, 0) or (version() or (0, 0, 0)) >= MODELS[model]
+    return asset is not None and asset.role == MASTER
 
 
 def version() -> tuple[int, int, int] | None:

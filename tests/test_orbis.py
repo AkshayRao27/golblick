@@ -120,38 +120,25 @@ def versioned(path, version, calls):
 
 @pytest.mark.parametrize("name, model, offered", [
     ("VID_20260101_120000_00_001.insv", "Insta360 X5", True),
-    # One lens stream in the file: Orbis up to 0.12.0 refused it, and here there's no Orbis to ask.
-    ("VID_20260101_120000_00_002.insv", "Insta360 OneR", False),
-    ("VID_20260101_120000_00_003.insv", "Insta360 X3", False),
+    # Any camera's: Orbis says itself when it can't open one.
+    ("VID_20260101_120000_00_002.insv", "Insta360 OneR", True),
+    ("VID_20260101_120000_00_003.insv", "Insta360 X3", True),
     # Not the original.
     ("LRV_20260101_120000_01_004.lrv", "Insta360 X5", False),
     # A proxy that keeps the .insv extension, as the ONE R's does.
-    ("LRV_20260101_120000_11_006.insv", "Insta360 X5", False),
+    ("LRV_20260101_120000_11_006.insv", "Insta360 OneR", False),
     # Not a video.
     ("IMG_20260101_120000_00_005.insp", "Insta360 X5", False),
 ])
-def test_it_is_offered_for_the_originals_of_the_cameras_orbis_opens(desktop, tmp_path, name, model, offered):
+def test_it_is_offered_for_any_cameras_original_clip_without_running_orbis(desktop, tmp_path, name, model,
+                                                                             offered):
+    home, _, _ = desktop
+    calls = tmp_path / "calls"
+    entry(home, "orbisreframe.desktop", f"{versioned(tmp_path / 'orbis.appimage', '0.12.0', calls)} %f")
     clip = write_file(tmp_path / name, [(METADATA, model_record(model))], leading=b"\x00\x00\x00\x18ftypmp42")
 
     assert orbis.opens(clip) is offered
-
-
-@pytest.mark.parametrize("version, offered", [("0.11.0", False), ("0.12.0", False), ("0.12.1", True),
-                                              ("0.13.0", True), ("1.0.0", True)])
-def test_a_one_r_clip_is_offered_once_orbis_is_newer_than_0_12_0(desktop, tmp_path, version, offered):
-    home, _, _ = desktop
-    calls = tmp_path / "calls"
-    appimage = versioned(tmp_path / "AppImages" / "orbis.appimage", version, calls)
-    entry(home, "orbisreframe.desktop", f"env DESKTOPINTEGRATION=1 {appimage} %f")
-    one_r = write_file(tmp_path / "VID_20260101_120000_00_002.insv", [(METADATA, model_record("Insta360 OneR"))],
-                       leading=b"\x00\x00\x00\x18ftypmp42")
-    x5 = write_file(tmp_path / "VID_20260101_120000_00_001.insv", [(METADATA, model_record("Insta360 X5"))],
-                    leading=b"\x00\x00\x00\x18ftypmp42")
-
-    assert orbis.opens(x5) is True
-    assert not calls.exists()   # every Orbis opens the X5's: no need to ask which it is
-    assert orbis.opens(one_r) is offered
-    assert calls.read_text() == "--version\n"
+    assert not calls.exists()
 
 
 def test_the_version_is_asked_once_until_orbis_is_updated(desktop, tmp_path):
@@ -170,15 +157,12 @@ def test_the_version_is_asked_once_until_orbis_is_updated(desktop, tmp_path):
     assert calls.read_text().count("--version") == 2
 
 
-def test_an_orbis_that_doesnt_say_its_version_counts_as_one_that_opens_only_the_x5(desktop, tmp_path):
+def test_an_orbis_that_doesnt_say_its_version_has_none(desktop, tmp_path):
     home, _, _ = desktop
     silent = program(tmp_path / "orbis.appimage")
     entry(home, "orbisreframe.desktop", f"{silent} %f")
-    one_r = write_file(tmp_path / "VID_20260101_120000_00_002.insv", [(METADATA, model_record("Insta360 OneR"))],
-                       leading=b"\x00\x00\x00\x18ftypmp42")
 
     assert orbis.version() is None
-    assert orbis.opens(one_r) is False
 
 
 def test_a_file_without_a_trailer_is_not_offered(tmp_path):
