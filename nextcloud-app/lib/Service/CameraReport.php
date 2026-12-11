@@ -65,6 +65,12 @@ final class CameraReport {
 
 		$extension = strtolower($file->getExtension());
 		$add('file', ($extension === '' ? '(no extension)' : '.' . $extension) . ', ' . self::human($file->getSize()));
+		// Nextcloud previews a file by its stored type, so a file indexed before
+		// the mapping gets no preview and no sphere, however well it parses.
+		$type = $file->getMimetype();
+		$expected = SetupCheck::MAPPINGS[$extension] ?? null;
+		$add('type', $expected === null || $type === $expected ? $type
+			: "$type, not $expected: Nextcloud makes no preview of it until .$extension files are registered in the admin settings");
 
 		try {
 			$handle = $file->fopen('r');

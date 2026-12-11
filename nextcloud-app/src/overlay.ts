@@ -330,8 +330,11 @@ export async function openSphere(fileId: number, etag: string, name = '', isVide
     overlay.append(navigation);
     // Keep the controls above the canvas.
     overlay.append(close, status);
-  } catch {
-    status.textContent = isVideo ? 'This video could not be shown as a sphere.' : 'This photo could not be shown as a sphere.';
+  } catch (e) {
+    const what = isVideo ? 'video' : 'photo';
+    status.textContent = e instanceof Error && e.name === 'NoPreview'
+      ? `Nextcloud has no preview of this ${what}. If none of these files open, an administrator should check the golblick admin settings.`
+      : `This ${what} could not be shown as a sphere.`;
     return;
   }
 

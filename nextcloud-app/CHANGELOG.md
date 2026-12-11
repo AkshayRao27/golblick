@@ -2,6 +2,13 @@
 
 The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHub](https://github.com/AkshayRao27/golblick/releases), which also cover the command-line tool and the desktop viewer. From 2026.12.0 a version is the year, the month and a count of that month's releases.
 
+## Unreleased
+
+### Changed
+
+- When Nextcloud has no preview of a photo or video, the sphere view now says so, instead of only that it could not be shown, and points an administrator to golblick's admin settings, which check that Nextcloud treats `.insp` files as images.
+- **Report to golblick** shows the file type Nextcloud stored for the file, and says when it isn't the one golblick needs.
+
 ## 2026.12.0 - 2026-12-11
 
 ### Added

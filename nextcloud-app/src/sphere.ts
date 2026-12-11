@@ -203,7 +203,10 @@ export class SphereView {
   }
 
   private async mount(src: string) {
-    const texture = await new TextureLoader().loadAsync(src);
+    // Named so the overlay can tell a missing preview from a missing WebGL; the loader rejects with a bare Event.
+    const texture = await new TextureLoader().loadAsync(src).catch(() => {
+      throw Object.assign(new Error('the panorama did not load'), { name: 'NoPreview' });
+    });
     if (this.destroyed) {
       texture.dispose();
       return;
