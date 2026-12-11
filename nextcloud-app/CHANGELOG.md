@@ -18,6 +18,7 @@ The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHu
 
 - A clip that the Insta360 app trimmed and saved as a new file, named like `VID_…_00_005(1).insv`, wasn't stitched. It is now, levelled and steadied from the motion at its own first frame rather than the original's. An X5 cut gets no golblick preview, since it carries no stitched picture of the camera's own.
 - While a video played, the pointer disappeared with the controls and came back only near them. It now comes back whenever the mouse moves, and moving to the back arrow's corner brings the controls back too.
+- A public link to a single 360° video could play it flat in the viewer, or offer an `.insv` clip only as a download, when the page opened the file before golblick's script had loaded, as it often did over a slower connection. It now opens as the person who shared it chose on their personal settings page, the choice that already applied to links made in Memories. By default a video opens as a sphere.
 - In a sphere opened from Files, keys went on to Files underneath: Delete asked to delete the file, and Enter closed a video's player and opened the video again from the start.
 
 ## 0.9.3 - 2026-12-07

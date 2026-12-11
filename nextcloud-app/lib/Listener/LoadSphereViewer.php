@@ -18,6 +18,7 @@ use OCP\AppFramework\Services\IInitialState;
 use OCP\Constants;
 use OCP\EventDispatcher\Event;
 use OCP\EventDispatcher\IEventListener;
+use OCP\Files\NotFoundException;
 use OCP\IRequest;
 use OCP\IUserSession;
 use OCP\Share\Exceptions\ShareNotFound;
@@ -105,6 +106,16 @@ final class LoadSphereViewer implements IEventListener {
 			return;
 		}
 
+		// A share of one file: Files opens it as the page loads, often before
+		// the script has registered "Play as sphere", so the script opens it as
+		// the person who shared the link chose for its visitors.
+		if ($share->getNodeType() === 'file') {
+			try {
+				$this->initialState->provideInitialState('shared_file', ['id' => $share->getNodeId(), 'name' => $share->getNode()->getName()]);
+				$this->initialState->provideInitialState('preferences', $this->preferences->forShare($share->getSharedBy()));
+			} catch (NotFoundException) {
+			}
+		}
 		$this->load([
 			'files' => $this->settings->flag('sphere_files'),
 			'viewer' => $this->settings->flag('sphere_viewer'),

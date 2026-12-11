@@ -14,7 +14,7 @@ use OCP\Config\IUserConfig;
 /**
  * Each user's own choices, set on their personal settings page: what a 360
  * photo or video does when it opens in Memories, for them and for visitors
- * on the links they share from Memories.
+ * on the links they share from Memories and on links to a single file.
  *
  * Memories shows a 360 video as a flat, stretched rectangle and plays it
  * straight away, which is the least useful way to meet one, so videos open as
@@ -39,7 +39,7 @@ final class Preferences {
 	}
 
 	/**
-	 * What a visitor on a link `$sharer` shared from Memories gets, under the
+	 * What a visitor on a link `$sharer` shared gets, under the
 	 * names main.ts reads.
 	 *
 	 * @return array{open_video: string, open_photo: string}

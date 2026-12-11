@@ -297,6 +297,36 @@ function decideMemories(fileId: number | null) {
   });
 }
 
+// A public link to one file: Files opens it as the page loads, and over a slow
+// connection that happens before "Play as sphere" above is registered, so a
+// 360 video plays flat in the Viewer and a clip is offered only as a download.
+// Open it the way the person who shared the link chose instead.
+const sharedFile = loadState<{ id: number; name: string } | null>('golblick', 'shared_file', null);
+if (config.share && sharedFile !== null) {
+  info(sharedFile.id).then((answer) => {
+    const isVideo = 'video' in answer;
+    const choice = isVideo ? preferences.open_video : preferences.open_photo;
+    if (!answer.sphere || (isVideo && answer.video !== true) || document.querySelector('.golblick-sphere')) return;
+    if (choice === 'sphere') {
+      for (const video of document.querySelectorAll('video')) video.pause();
+      // The Viewer may open later still; its video stays still under the sphere.
+      // The sphere's own <video> isn't in the page, so this never reaches it.
+      document.addEventListener('play', (e) => {
+        if (e.target instanceof HTMLVideoElement && document.querySelector('.golblick-sphere')) e.target.pause();
+      }, true);
+      void openSphere(sharedFile.id, answer.etag ?? '', sharedFile.name, isVideo);
+    } else if (choice === 'paused') {
+      // Held still until the visitor acts on the page: a viewer may start its video after this.
+      const hold = (e: Event) => { if (e.target instanceof HTMLVideoElement) e.target.pause(); };
+      for (const video of document.querySelectorAll('video')) video.pause();
+      document.addEventListener('play', hold, true);
+      const release = () => document.removeEventListener('play', hold, true);
+      document.addEventListener('pointerdown', release, { capture: true, once: true });
+      document.addEventListener('keydown', release, { capture: true, once: true });
+    }
+  });
+}
+
 function syncMemories() {
   decideMemories(memoriesFileId());
   const bar = document.querySelector('.memories-viewer .top-bar .action-items');

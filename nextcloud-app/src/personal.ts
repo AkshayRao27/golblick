@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * The personal settings page: what a 360 photo or video does when it opens in
- * Memories, for the user and on links they share from it. Each choice saves as soon as it is made (lib/Controller/PreferencesController.php),
+ * Memories, for the user, and on links they share. Each choice saves as soon as it is made (lib/Controller/PreferencesController.php),
  * and main.ts reads them from the page's initial state.
  */
 import { getRequestToken } from '@nextcloud/auth';
@@ -42,8 +42,8 @@ const GROUPS: { title: string; hint?: string; questions: Question[] }[] = [
     ],
   },
   {
-    title: 'On links you share from Memories',
-    hint: 'What someone who opens a link you made in Memories sees. A link shared from the "Files" app opens a 360° video as a sphere when it\'s clicked.',
+    title: 'On links you share',
+    hint: 'What someone sees on a link you made in Memories, or on a link to a single file. In a folder shared from the "Files" app, a 360° video opens as a sphere when it\'s clicked.',
     questions: [
       { name: 'share_video', title: '360° videos', choices: VIDEO_CHOICES },
       { name: 'share_photo', title: '360° photos', choices: PHOTO_CHOICES },

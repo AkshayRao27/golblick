@@ -176,7 +176,7 @@ Upgrading the app replaces its folder, and the worker's view of it with it. From
 - switches for the Memories zoom fix and for each "View as sphere" button, in case an update to Memories or the image viewer breaks one
 - the Videos section: the switches described under [Videos](#videos), the video size, how far stitching has got, whether the GPU worker is running, **Delete stitched videos** and **Delete copies saved next to clips**
 
-**Personal settings → Golblick (360° Photos & Videos)** lets each user choose what happens when a 360° video or photo opens in Memories in a browser. A video can open as a sphere (the default), show flat without playing, or play flat as Memories does on its own. A photo can show flat with the sphere button (the default) or open as a sphere. The same two choices, set separately, decide what visitors see on links the user shares from Memories. In the sphere, the left and right arrow keys go on to the previous or next item.
+**Personal settings → Golblick (360° Photos & Videos)** lets each user choose what happens when a 360° video or photo opens in Memories in a browser. A video can open as a sphere (the default), show flat without playing, or play flat as Memories does on its own. A photo can show flat with the sphere button (the default) or open as a sphere. The same two choices, set separately, decide what visitors see on links the user shares from Memories, and on a link to a single file shared from Files. In the sphere, the left and right arrow keys go on to the previous or next item.
 
 ## Nextcloud AIO and RAW photos
 
