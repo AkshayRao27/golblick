@@ -19,8 +19,8 @@ TOOL_SHA=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 VERSION=$(python3 -c "import tomllib; print(tomllib.load(open('$REPO/pyproject.toml', 'rb'))['project']['version'])")
 NAME=golblick-$VERSION-x86_64.AppImage
 # Gear Lever and AppImageUpdate look for the newest release with a matching
-# .zsync. "latest-pre" includes prereleases, which every golblick release is so far.
-UPDATE=${GOLBLICK_APPIMAGE_UPDATE:-"gh-releases-zsync|AkshayRao27|golblick|latest-pre|golblick-*-x86_64.AppImage.zsync"}
+# .zsync. Releases before 2026.12.0 were prereleases, which "latest" skips.
+UPDATE=${GOLBLICK_APPIMAGE_UPDATE:-"gh-releases-zsync|AkshayRao27|golblick|latest|golblick-*-x86_64.AppImage.zsync"}
 
 rm -rf "$APPDIR" "$WORK/python" "$WORK/dist" "$OUTDIR"
 mkdir -p "$WORK/dl" "$OUTDIR"

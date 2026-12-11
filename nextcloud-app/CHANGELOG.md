@@ -1,8 +1,8 @@
 # Changelog
 
-The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHub](https://github.com/AkshayRao27/golblick/releases), which also cover the command-line tool and the desktop viewer.
+The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHub](https://github.com/AkshayRao27/golblick/releases), which also cover the command-line tool and the desktop viewer. From 2026.12.0 a version is the year, the month and a count of that month's releases.
 
-## Unreleased
+## 2026.12.0 - 2026-12-11
 
 ### Added
 
@@ -16,6 +16,7 @@ The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHu
 
 ### Fixed
 
+- A clip that the Insta360 app trimmed and saved as a new file, named like `VID_…_00_005(1).insv`, wasn't stitched. It is now, levelled and steadied from the motion at its own first frame rather than the original's. An X5 cut gets no golblick preview, since it carries no stitched picture of the camera's own.
 - While a video played, the pointer disappeared with the controls and came back only near them. It now comes back whenever the mouse moves, and moving to the back arrow's corner brings the controls back too.
 - In a sphere opened from Files, keys went on to Files underneath: Delete asked to delete the file, and Enter closed a video's player and opened the video again from the start.
 
