@@ -793,7 +793,7 @@ final class VideoRenderer {
 			throw new FormatError('could not open the video');
 		}
 		try {
-			$trailer = Trailer::read($handle, [Trailer::METADATA, Trailer::IMU]);
+			$trailer = Trailer::read($handle, [Trailer::METADATA, Trailer::IMU, Trailer::FRAMES, Trailer::CUT]);
 		} finally {
 			fclose($handle);
 		}
@@ -818,7 +818,8 @@ final class VideoRenderer {
 		$imu = $trailer->get(Trailer::IMU);
 		if ($imu !== null && $model !== null) {
 			try {
-				$orientation = Orientation::level(Imu::gravityUp($imu, $model, Imu::OPENING_SAMPLES));
+				$from = Imu::openingSample($imu, $fields, $trailer->get(Trailer::FRAMES), $trailer->get(Trailer::CUT));
+				$orientation = Orientation::level(Imu::gravityUp($imu, $model, Imu::OPENING_SAMPLES, $from));
 			} catch (FormatError $e) {
 				// An unmeasured camera: the mounting angle still applies.
 			}

@@ -35,6 +35,25 @@ def test_a_proxy_named_insv_is_still_the_proxy(tmp_path):
     assert report.at_risk_bytes == 256
 
 
+def test_a_clip_the_app_cut_pairs_with_its_own_proxy_not_the_originals(tmp_path):
+    """The Insta360 app saves a cut as VID_..._005(<number>).insv beside LRV_..._005(<number>).lrv."""
+    _touch(tmp_path / "VID_20260227_142557_00_005.insv", 4096)
+    _touch(tmp_path / "LRV_20260227_142557_01_005.lrv", 512)
+    _touch(tmp_path / "VID_20260227_142557_00_005(1772377200000).insv", 2048)
+    _touch(tmp_path / "LRV_20260227_142557_01_005(1772377200000).lrv", 256)
+    _touch(tmp_path / "LRV_20260227_142557_01_005(1772377299999).lrv", 128)
+
+    report = triage.scan(tmp_path)
+
+    assert sorted((len(c.masters), len(c.proxies), c.status) for c in report.clips) == [
+        (0, 1, triage.ORPHAN_PROXY),
+        (1, 1, triage.PAIRED),
+        (1, 1, triage.PAIRED),
+    ]
+    assert report.unmatched == []
+    assert report.at_risk_bytes == 128
+
+
 def test_proxy_without_master_is_an_orphan(tmp_path):
     _touch(tmp_path / "LRV_20260228_112240_01_006.lrv", 2048)
 

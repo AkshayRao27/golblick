@@ -16,6 +16,15 @@ The ONE R writes each lens to a file of its own, and its proxy keeps the
 
 so the prefix, not the extension, says which file is the proxy.
 
+A clip the Insta360 app cut and saved adds a number in brackets, the same on
+its master and its proxy::
+
+    VID_20260227_142557_00_005(1772377200000).insv
+    LRV_20260227_142557_01_005(1772377200000).lrv
+
+so the number is part of the clip's group: a cut doesn't pair with the
+original's proxy, which runs the whole length.
+
 Sequence numbers restart, so the timestamp and sequence together identify a clip
 only *within a directory*.
 """
@@ -32,6 +41,7 @@ _NAME = re.compile(
     r"_(?P<stamp>\d{8}_\d{6})"
     r"_(?P<marker>\d{2})"
     r"_(?P<sequence>\d+)"
+    r"(?P<cut>\(\d+\))?"
     r"\.(?P<extension>insv|lrv|insp)$",
     re.IGNORECASE,
 )
@@ -66,7 +76,7 @@ def classify(path: Path) -> AssetInfo | None:
     role = PROXY if match["prefix"].upper() == "LRV" else _ROLES[extension]
     return AssetInfo(
         role=role,
-        group=f"{match['stamp']}_{match['sequence']}",
+        group=f"{match['stamp']}_{match['sequence']}{match['cut'] or ''}",
         vendor="insta360",
         extension=extension,
     )

@@ -274,7 +274,7 @@ final class VideoStore {
 	 */
 	public static function master(File $file): ?File {
 		$name = $file->getName();
-		if (preg_match('/^VID_\d{8}_\d{6}_00_\d+\.insv$/i', $name)) {
+		if (preg_match('/^VID_\d{8}_\d{6}_00_\d+(?:\(\d+\))?\.insv$/i', $name)) {
 			return $file;
 		}
 		if (!preg_match('/^(?:VID|LRV)_(\d{8}_\d{6})_1[01]_(\d+)\.(?:insv|lrv)$/i', $name, $m)) {

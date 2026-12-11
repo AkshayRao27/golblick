@@ -67,11 +67,13 @@ RECORD_NAMES = {
     0x0400: "frames",         # video: one 16-byte entry per frame, timecode + exposure
     0x0900: "unknown_0900",
     0x0B00: "unknown_0b00",
+    0x3D00: "cut",            # added by the Insta360 app to a clip it cut: where the cut starts
 }
 
 METADATA = 0x0101
 IMU = 0x0300
 FRAMES = 0x0400
+CUT = 0x3D00
 
 
 @dataclass(frozen=True)

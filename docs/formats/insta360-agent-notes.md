@@ -100,6 +100,8 @@ Record ids observed:
 | `0x0000` | 310 B | X5 video only: an index of where the other records sit (see [below](#the-self-check)) |
 | `0x0400` | 16 B per frame | Video, all three cameras: the frame log, one entry per frame (see [below](#stabilising-video-from-the-record)) |
 | `0x0700`, `0x0a00`, `0x0c00`, `0x1600`, `0x1b00`, `0x1c00`, `0x1d00` | 35 B to 8.3 MB | X5 video only. **Unidentified** |
+| `0x3d00` | 28 B | Only in a clip the Insta360 app cut: the original's frame the cut starts at (see [below](#clips-the-insta360-app-cut)) |
+| `0x8000` | 230 to 262 KB | Only in a clip the Insta360 app cut. **Unidentified**; not a JPEG |
 
 ⚠️ Correction (2026-10-11): `0x0400` was listed in the last row as X5-only and unidentified. Every video from all three cameras carries it (22 clips checked), and it is the frame log.
 
@@ -675,6 +677,20 @@ A test that needs no export settles it. In golblick's locked view, the dense opt
 Reading up is ruled out on both X5 clips, and no correction on the walking one. A single pair scatters widely, because the camera's movement also shifts near content between frames, so this says which way the rows are read, not how long it takes; the time is field 25's, as on the other cameras. With the same correction applied to both lenses the slope can't come out near 1 if one of them read the other way, so the open question of which stream is which lens doesn't change the direction. The desktop player's shader matches the renderer to 0.01 px median on a fast X5 frame, where the correction moves the picture by 2.3 px median and 8 px at most.
 
 ⚠️ A second OneR clip's Studio export (29.97 fps, stabilisation off) shows no correction, although the same model steadies that clip in golblick's player as well as the others. Not explained.
+
+### Clips the Insta360 app cut
+
+The Insta360 phone app can trim a clip and save the cut as a file of its own, named as the original plus a number in brackets, the same number on the master and its proxy: `VID_…_00_005(<number>).insv` and `LRV_…_01_005(<number>).lrv`. Measured on three cuts of X5 clips (firmware v1.13.21), with in points at about 1, 25 and 36 s:
+
+- The trailer keeps `0x0300` (the motion record) and `0x0400` (the frame log) byte for byte from the original, so both still start at the original's frame 0, and `0x0700`, `0x0900`, `0x0a00`, `0x0b00`, `0x1c00` (and `0x0c00` and `0x1b00` where the original has them) at the same sizes. It drops `0x1600`, `0x1d00` and `0x0200`, the camera's own stitch, so a cut has nothing to be scored against and no picture for a preview. It adds `0x3d00` and `0x8000`.
+- In the metadata, field 10 becomes the cut's length in whole seconds (498 to 479 on a cut ending at 8:00). Fields 24, 25 and 28 and the calibrations are unchanged.
+- `0x3d00` is 28 bytes: `TEO1`, two `uint16`, two `uint32`, then 12 zero bytes. The three cuts read (1, 1, 0, 0), (1, 3, 720, 720) and (1, 1, 1020, 0).
+- ✅ **The first `uint32` is the original's frame the cut starts at.** The cut's sound, cross-correlated against the original's, puts the cut at 0.000, 24.021 and 34.027 s into it; 0, 720 and 1,020 frames at 30000/1001 fps are 0, 24.024 and 34.034 s. With frame *k* of the cut taken as frame *k* + that number of the original, the yaw the decoded picture shows matches the gyroscope at +6.3 ms (|r| 0.85) and +4.5 ms (|r| 0.96) on the two cuts that start later, measured as in [Against Studio's FlowState](#against-studios-flowstate). Ignoring the record, nothing matches within ±150 ms: |r| at most 0.05 and 0.10, the second at the edge of the range.
+- The cut starts at or before the in point that was set, by up to about 2 s: the in points were 1.1, 25.1 and about 36 s.
+
+golblick takes frame *k* of a cut as frame *k* + the first `uint32` of the original (`imu.cut_frames`). A cut is levelled from the motion record as far on from the record's first sample as the frame log puts the cut's first frame from the original's frame 0. The PHP port gives the same frame times and opening window as `imu.py` on all three cuts, to six decimals. A record of another size, tag or first `uint16` is refused.
+
+**Unverified:** what the first `uint16` (1 on all three), the second (1, 3, 1) and the second `uint32` (0, 720, 0) mean. The cut with 3 and 720 is the only one whose original also carries `0x0c00` and `0x1b00`, so they may describe those. Cuts of OneR or X3 clips have not been seen.
 
 ## The embedded thumbnail
 

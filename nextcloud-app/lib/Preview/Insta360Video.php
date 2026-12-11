@@ -164,7 +164,8 @@ final class Insta360Video implements IProviderV2 {
 		$imu = $trailer->fetch($handle, Trailer::IMU);
 		if ($imu !== null && $model !== null) {
 			try {
-				$orientation = Orientation::level(Imu::gravityUp($imu, $model, Imu::OPENING_SAMPLES));
+				$from = Imu::openingSample($imu, $fields, $trailer->fetch($handle, Trailer::FRAMES), $trailer->fetch($handle, Trailer::CUT));
+				$orientation = Orientation::level(Imu::gravityUp($imu, $model, Imu::OPENING_SAMPLES, $from));
 			} catch (FormatError $e) {
 				// An unmeasured camera or an unreadable record: the mounting angle still applies.
 			}

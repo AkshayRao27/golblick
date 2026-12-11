@@ -38,6 +38,7 @@ from __future__ import annotations
 import math
 import struct
 from array import array
+from bisect import bisect_left
 from dataclasses import dataclass
 
 from ...errors import FormatError
@@ -133,7 +134,9 @@ def gravity(path) -> tuple[float, float, float]:
     record covers the whole clip, so only its first ``OPENING_SAMPLES`` are
     used.  That also bounds memory in the Nextcloud port, which has to stay
     identical, and it levels frame 0 better than the whole record or a shorter
-    window (format notes, "Route 2 — the gravity vector from the IMU").
+    window (format notes, "Route 2 — the gravity vector from the IMU").  A
+    clip the Insta360 app cut opens later in its record: the window starts as
+    far on as its first frame (:func:`cut_frames`).
 
     This is the direction of gravity in the IMU's own axes, not the render's;
     :func:`gravity_up` applies the measured mapping between them.
@@ -141,7 +144,8 @@ def gravity(path) -> tuple[float, float, float]:
     if is_video(path):
         # A long clip's record is millions of samples, so it is read as
         # columns rather than as a Sample each, by the same stride search.
-        record = read_trailer(path).get(IMU)
+        trailer = read_trailer(path)
+        record = trailer.get(IMU)
         if record is None:
             raise FormatError(f"{path}: no inertial record (0x0300) in the trailer")
         fits = {stride: columns for stride in _LAYOUTS
@@ -153,9 +157,10 @@ def gravity(path) -> tuple[float, float, float]:
             )
         if len(fits) > 1:
             raise FormatError(f"{path}: inertial record is ambiguous -- strides {sorted(fits)} both fit")
-        ((_, values),) = fits.values()
-        rows = min(OPENING_SAMPLES, len(values) // 6)
-        readings = [[values[6 * i + axis] for i in range(rows)] for axis in range(3)]
+        ((timecodes, values),) = fits.values()
+        opening = _opening(trailer, timecodes, path)
+        rows = min(OPENING_SAMPLES, len(values) // 6 - opening)
+        readings = [[values[6 * (opening + i) + axis] for i in range(rows)] for axis in range(3)]
     else:
         samples = entries(path)
         readings = [[sample.acceleration[axis] for sample in samples] for axis in range(3)]
@@ -168,6 +173,30 @@ def gravity(path) -> tuple[float, float, float]:
         axes.append(ordered[middle] if len(ordered) % 2
                     else (ordered[middle - 1] + ordered[middle]) / 2)
     return tuple(axes)
+
+
+def _opening(trailer, timecodes, path) -> int:
+    """The sample a video's opening window starts at: the first, or for a cut clip the first that far on from it.
+
+    "That far" is from the original's frame 0 to the cut's first frame, by the frame log.
+    """
+    from . import metadata  # circular at import time, fine at call time
+    from .trailer import FRAMES, METADATA
+
+    skip = cut_frames(trailer, path)
+    if not skip:
+        return 0
+    grouped = metadata.by_number(trailer.get(METADATA).data) if trailer.get(METADATA) else {}
+    first = [f.value for f in grouped.get(metadata.FIRST_FRAME, ()) if isinstance(f.value, int)]
+    if not first:
+        raise FormatError(f"{path}: no first-frame time (metadata field 24), so the cut's opening can't be found")
+    _, stamps, nearest, _ = _frame_zero(trailer.get(FRAMES), first[0], path)
+    if nearest + skip >= len(stamps):
+        raise FormatError(f"{path}: the cut record starts the clip after the frame log ends")
+    sample = bisect_left(timecodes, timecodes[0] + stamps[nearest + skip] - stamps[nearest])
+    if sample >= len(timecodes):
+        raise FormatError(f"{path}: the cut record starts the clip after the inertial record ends")
+    return sample
 
 
 #: How each camera's inertial axes sit relative to the render's, as rows of a
@@ -299,6 +328,44 @@ _FRAME_ENTRY = struct.Struct("<qd")
 #: in the 56-byte form come late").
 _LATE_STAMPS = {56}
 
+#: Record ``0x3d00``: ``TEO1``, two uint16, two uint32, then 12 zero bytes.
+#: The first uint32 is where the cut starts; format notes, "Clips the
+#: Insta360 app cut".
+_CUT = struct.Struct("<4sHHII12x")
+
+
+def cut_frames(trailer, path) -> int:
+    """How many of the original's frames come before this clip's first; 0 if the Insta360 app didn't cut it.
+
+    Measured on three cuts against the original's sound.  The first uint16
+    was 1 on all three; anything else is refused, as is any other size or tag.
+    """
+    from .trailer import CUT
+
+    record = trailer.get(CUT)
+    if record is None:
+        return 0
+    tag, kind, _, start, _ = _CUT.unpack(record.data) if len(record.data) == _CUT.size else (b"", 0, 0, 0, 0)
+    if tag != b"TEO1" or kind != 1:
+        raise FormatError(f"{path}: a cut record (0x3d00) unlike any seen before, so where the clip starts is unknown")
+    return start
+
+
+def _frame_zero(log, first: int, path):
+    """The frame log's entries and timecodes, the index of frame 0's entry (the one nearest ``first``, field 24), and the log's spacing."""
+    if log is None or len(log.data) < 2 * _FRAME_ENTRY.size or len(log.data) % _FRAME_ENTRY.size:
+        raise FormatError(f"{path}: no readable frame log (0x0400)")
+    entries = list(_FRAME_ENTRY.iter_unpack(log.data))
+    stamps = [entry[0] for entry in entries]
+    if any(b <= a for a, b in zip(stamps, stamps[1:], strict=False)):
+        raise FormatError(f"{path}: the frame log's timecodes do not rise")
+    nearest = min(range(len(stamps)), key=lambda i: abs(stamps[i] - first))
+    steps = sorted(b - a for a, b in zip(stamps, stamps[1:], strict=False))
+    spacing = steps[len(steps) // 2]
+    if abs(stamps[nearest] - first) > spacing / 2:
+        raise FormatError(f"{path}: the first frame's time is not in the frame log")
+    return entries, stamps, nearest, spacing
+
 #: Models whose rolling shutter has been measured: each lens image is read
 #: down its rows, both lenses alike, over metadata field 25's time.  Other
 #: models get no correction until their direction is measured (format notes,
@@ -404,12 +471,16 @@ def motion(path) -> Motion:
     accelerometer's axes", "When each frame was captured" and "Frame stamps in
     the 56-byte form come late".
 
+    A clip the Insta360 app cut keeps the original's record and log, so its
+    frames start :func:`cut_frames` further on.
+
     The readout time is metadata field 25, in milliseconds, for the models in
     :data:`_READS_DOWN`.
 
     Raises :class:`FormatError` for a still, an unmeasured camera, a missing
-    or unreadable record, a 20-byte record without field 65, and a first frame
-    that falls outside the inertial record or the frame log.
+    or unreadable record, a 20-byte record without field 65, a first frame
+    that falls outside the inertial record or the frame log, and a cut record
+    of a kind not seen before.
     """
     from . import describe, metadata  # circular at import time, fine at call time
     from .trailer import FRAMES, METADATA
@@ -447,18 +518,7 @@ def motion(path) -> Motion:
     if not start <= first <= timecodes[-1]:
         raise FormatError(f"{path}: the first frame's time falls outside the inertial record")
 
-    log = trailer.get(FRAMES)
-    if log is None or len(log.data) < 2 * _FRAME_ENTRY.size or len(log.data) % _FRAME_ENTRY.size:
-        raise FormatError(f"{path}: no readable frame log (0x0400)")
-    entries = list(_FRAME_ENTRY.iter_unpack(log.data))
-    stamps = [entry[0] for entry in entries]
-    if any(b <= a for a, b in zip(stamps, stamps[1:], strict=False)):
-        raise FormatError(f"{path}: the frame log's timecodes do not rise")
-    nearest = min(range(len(stamps)), key=lambda i: abs(stamps[i] - first))
-    steps = sorted(b - a for a, b in zip(stamps, stamps[1:], strict=False))
-    spacing = steps[len(steps) // 2]
-    if abs(stamps[nearest] - first) > spacing / 2:
-        raise FormatError(f"{path}: the first frame's time is not in the frame log")
+    entries, stamps, nearest, spacing = _frame_zero(trailer.get(FRAMES), first, path)
     if stride not in _LATE_STAMPS:
         shift = first - stamps[nearest]
         frame_times = array("d", ((stamp + shift - start) * unit for stamp in stamps[nearest:]))
@@ -477,6 +537,10 @@ def motion(path) -> Motion:
             raise FormatError(f"{path}: the frame log isn't evenly spaced, so its frames can't be counted off from field 24")
         frame_times = array("d", ((first - start + k * period) * unit + offset[0] / 1000 - exposure / 2
                                   for k, (_, exposure) in enumerate(entries[nearest:])))
+    skip = cut_frames(trailer, path)
+    if skip >= len(frame_times):
+        raise FormatError(f"{path}: the cut record starts the clip after the frame log ends")
+    frame_times = frame_times[skip:]
 
     accelerometer, gyroscope = _gains(grouped, stride, path)
     sign = (-1.0 if _determinant(axes) < 0 else 1.0) * gyroscope

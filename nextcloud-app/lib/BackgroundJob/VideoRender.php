@@ -60,7 +60,7 @@ use Psr\Log\LoggerInterface;
  * Files are opened through a user who has them mounted, as Prerender does.
  */
 final class VideoRender extends TimedJob {
-	private const MASTER = '/^VID_\d{8}_\d{6}_00_\d+\.insv$/i';
+	private const MASTER = '/^VID_\d{8}_\d{6}_00_\d+(?:\(\d+\))?\.insv$/i';
 
 	public function __construct(
 		ITimeFactory $time,

@@ -516,3 +516,67 @@ def test_the_player_asks_for_the_current_steadying_track():
     url = re.search(r"&v=(\d+)`", (app / "src/overlay.ts").read_text())
     assert store and url, "MotionStore::VERSION or motionUrl's v is missing"
     assert store.group(1) == url.group(1)
+
+
+def cut(start, *, tag=b"TEO1", kind=1, size=28):
+    """Record 0x3d00 as the Insta360 app writes it into a clip it cut, starting ``start`` frames into the original."""
+    return (tag + struct.pack("<HHII", kind, 1, start, 0) + bytes(12))[:size].ljust(size, b"\x00")
+
+
+def x5_cut(tmp_path, start, **kwargs):
+    """``x5_clip``'s records, plus a cut record, in a file named as the app names a cut."""
+    from golblick.vendors.insta360.trailer import read_trailer
+    source = x5_clip(tmp_path, **kwargs)
+    records = [(record.id, record.data) for record in read_trailer(source).records] + [(0x3D00, start)]
+    return write_file(tmp_path / "VID_20260126_115034_00_011(1772377200000).insv", records,
+                      leading=b"\x00\x00\x00\x18ftypisom")
+
+
+def test_a_clip_the_app_cut_starts_its_frames_where_the_cut_record_says(tmp_path):
+    """The cut keeps the original's whole record and frame log; its frame 0 is the original's frame 5."""
+    first = 1_000_000 + 3 * 33_367
+    whole = imu.motion(x5_clip(tmp_path, first_frame=first))
+    trimmed = imu.motion(x5_cut(tmp_path, cut(5), first_frame=first))
+
+    assert list(trimmed.frame_times) == list(whole.frame_times[5:])
+    assert list(trimmed.sample_times) == list(whole.sample_times)
+    assert imu.motion(x5_cut(tmp_path, cut(0), first_frame=first)).frame_times == whole.frame_times
+
+
+@pytest.mark.parametrize("record", [cut(5, tag=b"TEO2"), cut(5, kind=2), cut(5, size=24), cut(5, size=32)])
+def test_a_cut_record_unlike_the_ones_seen_is_refused(tmp_path, record):
+    with pytest.raises(FormatError, match="cut record"):
+        imu.motion(x5_cut(tmp_path, record, first_frame=1_000_000))
+
+
+def test_a_cut_that_starts_after_the_frame_log_ends_is_refused(tmp_path):
+    with pytest.raises(FormatError, match="after the frame log ends"):
+        imu.motion(x5_cut(tmp_path, cut(30), first_frame=1_000_000))
+
+
+def test_a_cut_clip_levels_its_own_opening_not_the_originals(tmp_path):
+    """The opening window moves on by the frame log's time from the original's frame 0 to the cut's first frame."""
+    held, turned = (-1.0, 0.0, 0.0, 0.0, 0.0, 0.0), (0.0, -1.0, 0.0, 0.0, 0.0, 0.0)
+    count = imu.OPENING_SAMPLES
+    payload = b"".join(biased(i, held) for i in range(1, count + 1))
+    payload += b"".join(biased(i, turned) for i in range(count + 1, 3 * count + 1))
+    log = b"".join(struct.pack("<qd", 1 + 100 * k, 0.001) for k in range(40))
+    records = [(METADATA, video_metadata("Insta360 X5", first_frame=1)), (IMU, payload), (0x0400, log)]
+    whole = write_file(tmp_path / "VID_20260126_115034_00_011.insv", records,
+                       leading=b"\x00\x00\x00\x18ftypisom")
+    trimmed = write_file(tmp_path / "VID_20260126_115034_00_011(1772377200000).insv", records + [(0x3D00, cut(15))],
+                         leading=b"\x00\x00\x00\x18ftypisom")
+
+    assert imu.gravity(whole) == pytest.approx((-1.0, 0.0, 0.0))
+    assert imu.gravity(trimmed) == pytest.approx((0.0, -1.0, 0.0))
+
+
+def test_the_php_port_reads_the_same_cut_record():
+    app = Path(__file__).parents[1] / "nextcloud-app/lib"
+    php = (app / "Insta360/Imu.php").read_text()
+    size = re.search(r"CUT_BYTES = (\d+);", php)
+    record = re.search(r"CUT = 0x([0-9A-Fa-f]+);", (app / "Insta360/Trailer.php").read_text())
+    assert size and record, "CUT_BYTES or Trailer::CUT missing from the PHP port"
+    assert int(size.group(1)) == imu._CUT.size
+    assert int(record.group(1), 16) == 0x3D00
+    assert "'TEO1'" in php

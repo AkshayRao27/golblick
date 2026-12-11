@@ -36,7 +36,7 @@ use OCP\ServerVersion;
  * files people report are the ones that fail somewhere.
  */
 final class CameraReport {
-	private const NAMES = [Trailer::METADATA => 'metadata', Trailer::PREVIEW => 'preview', Trailer::IMU => 'imu', Trailer::FRAMES => 'frames'];
+	private const NAMES = [Trailer::METADATA => 'metadata', Trailer::PREVIEW => 'preview', Trailer::IMU => 'imu', Trailer::FRAMES => 'frames', Trailer::CUT => 'cut'];
 
 	public function __construct(
 		private IAppManager $appManager,
@@ -228,7 +228,7 @@ final class CameraReport {
 			// What steadying needs, so this fails where the player would.
 			Imu::motionAxes((string)$model);
 			$stride = Imu::stride($record);
-			$frames = Imu::frameTimes($record, $stride, $log, $first, Imu::frameOffset($fields));
+			$frames = Imu::frameTimes($record, $stride, $log, $first, Imu::frameOffset($fields), Imu::cutFrames($trailer->get(Trailer::CUT)));
 			$samples = intdiv(\strlen($record), $stride);
 			$span = (unpack('P', $record, \strlen($record) - $stride)[1] - unpack('P', $record, 0)[1]) * Imu::CLOCK[$stride];
 			$frameSpan = \count($frames) > 1 ? end($frames) - $frames[0] : 0.0;

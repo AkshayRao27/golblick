@@ -161,17 +161,19 @@ final class ViewStore {
 				return 0.0;
 			}
 			try {
-				$trailer = Trailer::read($handle, [Trailer::METADATA, Trailer::IMU]);
+				$trailer = Trailer::read($handle, [Trailer::METADATA, Trailer::IMU, Trailer::FRAMES, Trailer::CUT]);
 			} finally {
 				fclose($handle);
 			}
 			$metadata = $trailer->get(Trailer::METADATA);
 			$record = $trailer->get(Trailer::IMU);
-			$model = $metadata === null ? null : Protobuf::firstText(Protobuf::fields($metadata), Protobuf::MODEL);
+			$fields = $metadata === null ? [] : Protobuf::fields($metadata);
+			$model = Protobuf::firstText($fields, Protobuf::MODEL);
 			if ($record === null || $model === null) {
 				return 0.0;
 			}
-			$m = Orientation::level(Imu::gravityUp($record, $model, Imu::OPENING_SAMPLES));
+			$from = Imu::openingSample($record, $fields, $trailer->get(Trailer::FRAMES), $trailer->get(Trailer::CUT));
+			$m = Orientation::level(Imu::gravityUp($record, $model, Imu::OPENING_SAMPLES, $from));
 		} catch (FormatError|\InvalidArgumentException $e) {
 			return 0.0;
 		}

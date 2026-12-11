@@ -82,6 +82,12 @@ final class Imu {
 	 */
 	public const LATE_STAMPS = [56];
 
+	/**
+	 * Record 0x3d00, which the Insta360 app adds to a clip it cut: 'TEO1',
+	 * two uint16, two uint32 and 12 zero bytes (imu.py, _CUT).
+	 */
+	private const CUT_BYTES = 28;
+
 	/** Metadata field 28 in ms, which LATE_STAMPS' frames are offset by; null if the file lacks it. */
 	public static function frameOffset(array $fields): ?float {
 		$value = $fields[Protobuf::FRAME_OFFSET][0] ?? null;
@@ -199,17 +205,73 @@ final class Imu {
 	 * inside the record and within half a frame of it. The 20-byte form's
 	 * frames were captured at field 24's time and the log's spacing; the
 	 * 56-byte form's at field 24's time, the log's spacing and $offset (field
-	 * 28, self::frameOffset), less half each frame's exposure.
+	 * 28, self::frameOffset), less half each frame's exposure. A clip the
+	 * Insta360 app cut starts $skip frames on (cutFrames).
 	 *
 	 * @return list<float>
 	 */
-	public static function frameTimes(string $record, int $stride, string $log, int $first, ?float $offset = null): array {
+	public static function frameTimes(string $record, int $stride, string $log, int $first, ?float $offset = null, int $skip = 0): array {
 		$length = \strlen($record);
 		$start = unpack('P', $record, 0)[1];
 		$end = unpack('P', $record, $length - $stride)[1];
 		if ($first < $start || $first > $end) {
 			throw new FormatError("the first frame's time falls outside the inertial record");
 		}
+		if (\strlen($log) < 32 || \strlen($log) % 16 !== 0) {
+			throw new FormatError('no readable frame log (0x0400)');
+		}
+		[$stamps, $exposures, $nearest] = self::frameZero($log, $first);
+		$shift = $first - $stamps[$nearest];
+		$unit = self::CLOCK[$stride];
+		$out = [];
+		if (!\in_array($stride, self::LATE_STAMPS, true)) {
+			for ($i = $nearest; $i < \count($stamps); ++$i) {
+				$out[] = ($stamps[$i] + $shift - $start) * $unit;
+			}
+
+			return self::skipped($out, $skip);
+		}
+		if ($offset === null) {
+			throw new FormatError('no frame time offset (metadata field 28)');
+		}
+		$count = \count($stamps) - $nearest;
+		if ($count < 2) {
+			throw new FormatError('the frame log ends at the first frame');
+		}
+		$period = ($stamps[\count($stamps) - 1] - $stamps[$nearest]) / ($count - 1);
+		for ($k = 0; $k < $count; ++$k) {
+			$i = $nearest + $k;
+			if (!($exposures[$i] >= 0.0 && $exposures[$i] < 1.0)) {
+				throw new FormatError("the frame log has an exposure that isn't a fraction of a second");
+			}
+			// Counting frames off at one period is only right if none is missing.
+			if (abs($stamps[$i] - $stamps[$nearest] - $k * $period) > $period / 2) {
+				throw new FormatError("the frame log isn't evenly spaced, so its frames can't be counted off from field 24");
+			}
+			$out[] = ($first - $start + $k * $period) * $unit + $offset / 1000 - $exposures[$i] / 2;
+		}
+
+		return self::skipped($out, $skip);
+	}
+
+	/**
+	 * @param list<float> $frames
+	 * @return list<float>
+	 */
+	private static function skipped(array $frames, int $skip): array {
+		if ($skip >= \count($frames)) {
+			throw new FormatError('the cut record starts the clip after the frame log ends');
+		}
+
+		return \array_slice($frames, $skip);
+	}
+
+	/**
+	 * The frame log's timecodes and exposures, and the index of frame 0's entry: the one nearest $first, field 24 (imu.py, _frame_zero).
+	 *
+	 * @return array{list<int>, list<float>, int}
+	 */
+	private static function frameZero(string $log, int $first): array {
 		if (\strlen($log) < 32 || \strlen($log) % 16 !== 0) {
 			throw new FormatError('no readable frame log (0x0400)');
 		}
@@ -237,37 +299,65 @@ final class Imu {
 		if (abs($stamps[$nearest] - $first) > $spacing / 2) {
 			throw new FormatError("the first frame's time is not in the frame log");
 		}
-		$shift = $first - $stamps[$nearest];
-		$unit = self::CLOCK[$stride];
-		$out = [];
-		if (!\in_array($stride, self::LATE_STAMPS, true)) {
-			for ($i = $nearest; $i < \count($stamps); ++$i) {
-				$out[] = ($stamps[$i] + $shift - $start) * $unit;
-			}
 
-			return $out;
+		return [$stamps, $exposures, $nearest];
+	}
+
+	/**
+	 * How many of the original's frames come before this clip's first; 0 if the Insta360 app didn't cut it (imu.py, cut_frames).
+	 *
+	 * @param ?string $cut record 0x3d00, or null if the file has none
+	 */
+	public static function cutFrames(?string $cut): int {
+		if ($cut === null) {
+			return 0;
 		}
-		if ($offset === null) {
-			throw new FormatError('no frame time offset (metadata field 28)');
-		}
-		$count = \count($stamps) - $nearest;
-		if ($count < 2) {
-			throw new FormatError('the frame log ends at the first frame');
-		}
-		$period = ($stamps[\count($stamps) - 1] - $stamps[$nearest]) / ($count - 1);
-		for ($k = 0; $k < $count; ++$k) {
-			$i = $nearest + $k;
-			if (!($exposures[$i] >= 0.0 && $exposures[$i] < 1.0)) {
-				throw new FormatError("the frame log has an exposure that isn't a fraction of a second");
-			}
-			// Counting frames off at one period is only right if none is missing.
-			if (abs($stamps[$i] - $stamps[$nearest] - $k * $period) > $period / 2) {
-				throw new FormatError("the frame log isn't evenly spaced, so its frames can't be counted off from field 24");
-			}
-			$out[] = ($first - $start + $k * $period) * $unit + $offset / 1000 - $exposures[$i] / 2;
+		if (\strlen($cut) !== self::CUT_BYTES || substr($cut, 0, 4) !== 'TEO1' || unpack('v', $cut, 4)[1] !== 1) {
+			throw new FormatError('a cut record (0x3d00) unlike any seen before, so where the clip starts is unknown');
 		}
 
-		return $out;
+		return unpack('V', $cut, 8)[1];
+	}
+
+	/**
+	 * The sample a video's opening window starts at (imu.py, _opening): the
+	 * first, or for a clip the Insta360 app cut, the first as far on from it
+	 * as the frame log puts the cut's first frame from the original's frame 0.
+	 * Pass it to gravityUp as $from.
+	 *
+	 * @param array<int, list<mixed>> $fields the metadata record's fields
+	 */
+	public static function openingSample(string $record, array $fields, ?string $log, ?string $cut): int {
+		$skip = self::cutFrames($cut);
+		if ($skip === 0) {
+			return 0;
+		}
+		$first = $fields[Protobuf::FIRST_FRAME][0] ?? null;
+		if (!\is_int($first)) {
+			throw new FormatError("no first-frame time (metadata field 24), so the cut's opening can't be found");
+		}
+		[$stamps, , $nearest] = self::frameZero($log ?? '', $first);
+		if ($nearest + $skip >= \count($stamps)) {
+			throw new FormatError('the cut record starts the clip after the frame log ends');
+		}
+		$stride = self::stride($record);
+		$at = unpack('P', $record, 0)[1] + $stamps[$nearest + $skip] - $stamps[$nearest];
+		// The first sample at or after $at; timecodes never fall (decode).
+		$low = 0;
+		$high = intdiv(\strlen($record), $stride);
+		while ($low < $high) {
+			$middle = intdiv($low + $high, 2);
+			if (unpack('P', $record, $middle * $stride)[1] < $at) {
+				$low = $middle + 1;
+			} else {
+				$high = $middle;
+			}
+		}
+		if ($low >= intdiv(\strlen($record), $stride)) {
+			throw new FormatError('the cut record starts the clip after the inertial record ends');
+		}
+
+		return $low;
 	}
 
 	/** One entry's timecode and six values, decoded: [timecode, ax, ay, az, gx, gy, gz]. */
@@ -285,9 +375,10 @@ final class Imu {
 	 *
 	 * @param string $record the raw 0x0300 payload
 	 * @param string $model  the camera model, from the metadata record
+	 * @param int    $from   the first sample to read (openingSample)
 	 * @return array{float, float, float}
 	 */
-	public static function gravityUp(string $record, string $model, ?int $first = null): array {
+	public static function gravityUp(string $record, string $model, ?int $first = null, int $from = 0): array {
 		$axes = self::AXES[$model] ?? null;
 		if ($axes === null) {
 			throw new FormatError(sprintf(
@@ -297,7 +388,7 @@ final class Imu {
 			));
 		}
 
-		$vector = self::gravity($record, $first);
+		$vector = self::gravity($record, $first, $from);
 		$length = sqrt($vector[0] ** 2 + $vector[1] ** 2 + $vector[2] ** 2);
 		if ($length < 0.5) {
 			throw new FormatError(sprintf(
@@ -324,8 +415,8 @@ final class Imu {
 	 *
 	 * @return array{float, float, float}
 	 */
-	public static function gravity(string $record, ?int $first = null): array {
-		$samples = self::entries($record, $first);
+	public static function gravity(string $record, ?int $first = null, int $from = 0): array {
+		$samples = self::entries($record, $first, $from);
 		if ($samples === []) {
 			throw new FormatError('inertial record is empty');
 		}
@@ -349,10 +440,10 @@ final class Imu {
 	 *
 	 * @return list<array{float, float, float}>
 	 */
-	public static function entries(string $record, ?int $keep = null): array {
+	public static function entries(string $record, ?int $keep = null, int $from = 0): array {
 		$fits = [];
 		foreach (array_keys(self::LAYOUTS) as $stride) {
-			$decoded = self::decode($record, $stride, $keep);
+			$decoded = self::decode($record, $stride, $keep, $from);
 			if ($decoded !== null) {
 				$fits[$stride] = $decoded;
 			}
@@ -381,7 +472,7 @@ final class Imu {
 	 *
 	 * @return list<array{float, float, float}>|null
 	 */
-	private static function decode(string $record, int $stride, ?int $keep): ?array {
+	private static function decode(string $record, int $stride, ?int $keep, int $from = 0): ?array {
 		$length = \strlen($record);
 		if ($stride > $length || $length % $stride !== 0) {
 			return null;
@@ -413,10 +504,10 @@ final class Imu {
 			}
 			$previous = $timecode;
 
-			// Past $keep, only the timecodes are checked, so a stride is accepted
-			// or refused on the whole record exactly as imu.py does, while
-			// memory stays bounded by what is kept.
-			if ($keep !== null && \count($samples) >= $keep) {
+			// Before $from and past $keep, only the timecodes are checked, so a
+			// stride is accepted or refused on the whole record exactly as
+			// imu.py does, while memory stays bounded by what is kept.
+			if ($offset < $from * $stride || ($keep !== null && \count($samples) >= $keep)) {
 				continue;
 			}
 			$six = unpack($format, substr($record, $offset + self::TIMECODE_BYTES, $stride - self::TIMECODE_BYTES));

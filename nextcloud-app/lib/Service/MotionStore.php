@@ -121,14 +121,14 @@ final class MotionStore {
 		return $turns === null ? null : Stabilise::shutterFor($turns, $orientation);
 	}
 
-	/** @return array{array, string, string, int, list<float>}|null fields, model, record, stride, frame times */
+	/** @return array{array, string, string, int, list<float>, int}|null fields, model, record, stride, frame times, the opening's first sample */
 	private function read(File $clip): ?array {
 		$handle = $clip->fopen('r');
 		if ($handle === false) {
 			return null;
 		}
 		try {
-			$trailer = Trailer::read($handle, [Trailer::METADATA, Trailer::IMU, Trailer::FRAMES]);
+			$trailer = Trailer::read($handle, [Trailer::METADATA, Trailer::IMU, Trailer::FRAMES, Trailer::CUT]);
 		} finally {
 			fclose($handle);
 		}
@@ -145,8 +145,10 @@ final class MotionStore {
 			return null;
 		}
 		$stride = Imu::stride($record);
+		$cut = $trailer->get(Trailer::CUT);
+		$frames = Imu::frameTimes($record, $stride, $log, $first, Imu::frameOffset($fields), Imu::cutFrames($cut));
 
-		return [$fields, $model, $record, $stride, Imu::frameTimes($record, $stride, $log, $first, Imu::frameOffset($fields))];
+		return [$fields, $model, $record, $stride, $frames, Imu::openingSample($record, $fields, $log, $cut)];
 	}
 
 	private function compute(File $clip): ?array {
@@ -155,9 +157,9 @@ final class MotionStore {
 			if ($read === null) {
 				return null;
 			}
-			[$fields, $model, $record, $stride, $frames] = $read;
+			[$fields, $model, $record, $stride, $frames, $from] = $read;
 			// The orientation VideoRenderer::geometry renders the copy with.
-			$reference = Orientation::level(Imu::gravityUp($record, $model, Imu::OPENING_SAMPLES));
+			$reference = Orientation::level(Imu::gravityUp($record, $model, Imu::OPENING_SAMPLES, $from));
 			$track = Stabilise::track($record, $stride, Imu::motionAxes($model), Imu::gains($fields, $stride), $frames, $reference);
 		} catch (FormatError|\InvalidArgumentException $e) {
 			$this->logger->debug('golblick: no stabilisation for ' . $clip->getName() . ': ' . $e->getMessage());
