@@ -362,6 +362,7 @@ def sync(path: str | Path, heading: float = 0.0, folders: list[tuple[Path, Place
 
     changed = set()
     can_set = bool(info.get("canSetView"))
+    views.remember_read_only(path, not can_set)
     at, synced = state["at"], state["synced"]
     # The server's times are by its clock: counted on this computer's, so a clock that's off here
     # doesn't decide which change is newer.

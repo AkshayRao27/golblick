@@ -156,6 +156,15 @@ def remember_file(path: str | Path, server: str, file_id: int | None, remote: st
     _update(path, change)
 
 
+def remember_read_only(path: str | Path, read_only: bool) -> None:
+    """Keep whether the server refuses changes to ``path``'s file, so the viewer offers none."""
+    def change(record: dict) -> None:
+        if isinstance(record.get("nextcloud"), dict):
+            record["nextcloud"]["readOnly"] = read_only
+
+    _update(path, change)
+
+
 def trim_frames(trim: tuple[float, float] | None, rate: float, frames: int) -> tuple[int, int]:
     """A trim in seconds as frames: the first kept and the last kept, both included, within ``frames``.
 

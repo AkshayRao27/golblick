@@ -1141,7 +1141,7 @@ class _Link(QObject):
                     changed = nextcloud.sync(self.path, self.heading)
                 except (nextcloud.NextcloudError, OSError) as exc:
                     if edited:
-                        self.told.emit(f"Kept on this computer. It goes to Nextcloud when {self.host} can be reached ({exc}).")
+                        self.told.emit(f"The change is currently saved only on this computer. It will be synced to Nextcloud when {self.host} can be reached ({exc}).")
                     return
             if not self.closed:
                 self.done.emit(changed)
@@ -1152,6 +1152,13 @@ class _Link(QObject):
         from . import nextcloud
 
         return self.where is not None and nextcloud.connect(self.where.server) is not None
+
+    def read_only(self) -> bool:
+        """Whether the linked server refused changes to this file when it was last asked."""
+        from . import views
+
+        return bool(self.where is not None and views.sync_state(self.path)["nextcloud"].get("readOnly")
+                    and self.linked())
 
     def link(self) -> None:
         from . import keyring, nextcloud
@@ -1164,7 +1171,7 @@ class _Link(QObject):
             except (nextcloud.NextcloudError, keyring.KeyringError, OSError) as exc:
                 self.told.emit(f"Couldn't link to Nextcloud: {exc}")
                 return
-            self.told.emit(f"Linked to {self.host} as {user}. Views and trims of synced files are kept on the server now.")
+            self.told.emit(f"Linked to {self.host} as {user}. Views and trims of synced files will be synced to Nextcloud.")
             self.relinked.emit()
             self.sync()
 
@@ -1294,21 +1301,36 @@ def _controls(view: SphereView, path: Path, say, link: _Link | None = None) -> Q
         "QMenu::icon { padding-left: 10px; }")
     here = menu.addAction(_icon("open_here"), "Open facing this way")
     reset = menu.addAction(_icon("open_default"), "Reset point of view")
-    reset.setEnabled(load_view(path) is not None)
-    # A linked server can change the view while the window is open.
-    menu.aboutToShow.connect(lambda: reset.setEnabled(load_view(path) is not None))
+    edits = [here, reset]
+    read_only = False
+    menu.setToolTipsVisible(True)
     if isinstance(view, VideoView):
         # A mode of its own, as in the Insta360 app, so a stray key or click doesn't trim a clip.
         trim = menu.addAction(_icon("trim"), "Trim")
-        trim.setEnabled(False)
+        edits.append(trim)
         trim.triggered.connect(view.start_trimming)
 
         def trimmable(*_) -> None:
-            trim.setEnabled(view.video is not None and not view.trimming)
+            trim.setEnabled(view.video is not None and not view.trimming and not read_only)
 
         view.trim_changed.connect(trimmable)
         view.trimming_changed.connect(trimmable)
 
+    def editable() -> None:
+        # Greyed out where Nextcloud refuses changes, as the app's sphere player offers none there.
+        # Asked each time: a linked server can change the view, or the file's sharing, while the window is open.
+        nonlocal read_only
+        read_only = link is not None and link.read_only()
+        for action in edits:
+            action.setToolTip("This file is read-only on Nextcloud." if read_only else "")
+        here.setEnabled(not read_only)
+        reset.setEnabled(not read_only and load_view(path) is not None)
+        if isinstance(view, VideoView):
+            trimmable()
+
+    editable()
+    menu.aboutToShow.connect(editable)
+    if isinstance(view, VideoView):
         from . import orbis
 
         editor = orbis.command(path)

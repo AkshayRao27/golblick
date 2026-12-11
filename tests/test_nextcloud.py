@@ -199,6 +199,10 @@ def test_a_clear_here_clears_the_server_and_a_read_only_file_keeps_its_change_he
     views.save_view(clip, {"longitude": 45.0, "latitude": 0.0, "fov": 75.0})
     assert nextcloud.sync(clip, folders=folders, server=shared) == set()
     assert shared.sent == [] and views.load_view(clip)["longitude"] == 45.0
+    # Kept, so the viewer can grey out what the server would refuse; and forgotten once it accepts again.
+    assert views.sync_state(clip)["nextcloud"]["readOnly"] is True
+    nextcloud.sync(clip, folders=folders, server=server)
+    assert views.sync_state(clip)["nextcloud"]["readOnly"] is False
 
 
 def test_an_older_server_without_times_or_trims_takes_changes_from_here_and_keeps_trims_here(synced):
@@ -481,6 +485,34 @@ def test_a_secret_is_kept_replaced_found_and_forgotten_in_a_throwaway_keyring(tm
          'echo -n test | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1; "$0" -c "$1"',
          sys.executable, script], env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
     assert run.stdout.split("\n")[:3] == ["None", "second alex None", "1 None"], run.stderr
+
+
+@pytest.mark.skipif(not shutil.which("dbus-run-session"), reason="needs dbus-run-session")
+def test_a_bus_without_a_keyring_is_said_plainly(tmp_path):
+    # No service directories, so nothing can start on this bus: no keyring, and no portal either.
+    config = tmp_path / "bus.conf"
+    config.write_text(textwrap.dedent(f"""\
+        <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+         "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+        <busconfig>
+          <type>session</type>
+          <listen>unix:dir={tmp_path}</listen>
+          <auth>EXTERNAL</auth>
+          <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>
+        </busconfig>
+        """))
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "PYTHONPATH": os.pathsep.join(sys.path)}
+    script = textwrap.dedent("""
+        from golblick import keyring
+        try:
+            keyring.ready()
+        except keyring.KeyringError as exc:
+            print(exc)
+        """)
+    run = subprocess.run(["dbus-run-session", f"--config-file={config}", "--", sys.executable, "-c", script],
+                         env=env, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    expected = "this computer has no keyring to store the password in (org.freedesktop.DBus.Error.ServiceUnknown: "
+    assert run.stdout.startswith(expected), run.stdout + run.stderr
 
 
 def test_unlinking_says_whether_the_server_revoked_the_password(monkeypatch):

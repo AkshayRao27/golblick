@@ -255,7 +255,10 @@ class _Bus:
                 continue
             if message["type"] == _ERROR:
                 detail = message["body"][0] if message["body"] else ""
-                raise KeyringError(f"{message['fields'].get(4)}: {detail}".rstrip(": "))
+                error = f"{message['fields'].get(4)}: {detail}".rstrip(": ")
+                if message["fields"].get(4) == "org.freedesktop.DBus.Error.ServiceUnknown" and destination == _SERVICE:
+                    raise KeyringError(f"this computer has no keyring to store the password in ({error})")
+                raise KeyringError(error)
             return message["body"]
 
     def signal(self, path: str, interface: str, member: str, timeout: float) -> tuple:

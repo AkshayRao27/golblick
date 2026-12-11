@@ -454,6 +454,35 @@ def test_trim_is_in_the_menu_once_the_clip_has_loaded(player, tmp_path):
     assert view.trimming and not trim.isEnabled()
 
 
+def test_a_file_read_only_on_nextcloud_offers_no_view_or_trim(player, tmp_path):
+    from PySide6.QtWidgets import QMenu
+
+    from golblick import viewer
+
+    class Link:
+        locked, where = True, None
+
+        def read_only(self):
+            return self.locked
+
+    clip = tmp_path / "VID_20260101_120000_00_001.insv"
+    clip.write_bytes(b"x")
+    views.save_view(clip, {"longitude": 10.0, "latitude": 0.0, "fov": 75.0})
+    view, link = viewer.VideoView(), Link()
+    loaded, _ = player()
+    view.show_video(loaded.video)
+    menu = viewer._controls(view, clip, lambda *a, **k: None, link).findChild(QMenu)
+    items = {a.text(): a for a in menu.actions() if a.text() in ("Open facing this way", "Reset point of view", "Trim")}
+
+    assert len(items) == 3 and not any(a.isEnabled() for a in items.values())
+    assert items["Trim"].toolTip() == "This file is read-only on Nextcloud."
+    view.trim_changed.emit()   # a change elsewhere doesn't bring Trim back
+    assert not items["Trim"].isEnabled()
+    link.locked = False
+    menu.aboutToShow.emit()
+    assert all(a.isEnabled() for a in items.values())
+
+
 def test_orbis_is_in_the_menu_only_when_it_is_installed_and_opens_the_clip(player, data, monkeypatch):
     from PySide6.QtWidgets import QMenu
 
