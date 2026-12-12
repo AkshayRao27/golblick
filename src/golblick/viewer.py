@@ -1851,7 +1851,7 @@ class _AutoHide(QObject):
                 self._idle.start()   # the pointer, back after the drag, fades again
                 if not self.shown:
                     self._blank_soon()
-        elif kind == QEvent.Type.MouseMove and event.buttons() == Qt.MouseButton.NoButton:
+        elif kind == QEvent.Type.MouseMove and event.buttons() == Qt.MouseButton.NoButton and not _touch(event):
             # Qt also sends moves when what's under a still pointer changes;
             # only the pointer itself moving counts.
             where = event.globalPosition()
@@ -1876,6 +1876,15 @@ class _AutoHide(QObject):
                     shift and key in (Qt.Key.Key_Left, Qt.Key.Key_Right)):
                 self.show()
         return False
+
+
+def _touch(event) -> bool:
+    """True for a mouse event Qt made from a touch.  A tap arrives as a move to
+    where the finger landed, then a press: the move would show the controls in
+    the bottom of the picture, and the tap hide them again."""
+    from PySide6.QtGui import QInputDevice
+
+    return event.device().type() == QInputDevice.DeviceType.TouchScreen
 
 
 def open_window(path: str | Path) -> SphereView:

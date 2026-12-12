@@ -549,6 +549,37 @@ def test_orbis_gets_the_trim_kept_only_from_the_version_that_takes_one(player, d
 # -- The controls fading ----------------------------------------------------------------
 
 
+def test_a_tap_anywhere_on_a_touchscreen_brings_the_controls_back_and_another_hides_them(player):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QWidget
+
+    from golblick import viewer
+
+    view, _ = player()
+    view.paintGL = lambda: None   # the stand-in clip has nothing to draw
+    view.resize(400, 300)
+    view.show()   # touches reach only a window that's showing
+    view.play()
+    fading = viewer._AutoHide(view, [QWidget(view)])
+    device = QTest.createTouchDevice()
+
+    def tap(y):
+        QTest.qWait(QApplication.doubleClickInterval() + 50)   # two quick taps are a double tap
+        QTest.touchEvent(view, device).press(0, QPoint(200, y))
+        QTest.touchEvent(view, device).release(0, QPoint(200, y))
+        QApplication.processEvents()
+
+    # Low in the picture too, where a mouse moving brings them back: Qt sends a
+    # tap as a move there first, which mustn't count as one.
+    for y in (50, 250):
+        fading.hide()
+        tap(y)
+        assert fading.shown, y
+        tap(y)
+        assert not fading.shown, y
+
+
 def test_a_still_pointer_fades_with_the_controls_and_any_move_brings_it_back(player):
     from PySide6.QtCore import QEvent, QPointF, Qt
     from PySide6.QtGui import QMouseEvent
