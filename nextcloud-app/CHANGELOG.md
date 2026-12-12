@@ -9,6 +9,10 @@ The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHu
 - When Nextcloud has no preview of a photo or video, the sphere view now says so, instead of only that it could not be shown, and points an administrator to golblick's admin settings, which check that Nextcloud treats `.insp` files as images.
 - **Report to golblick** shows the file type Nextcloud stored for the file, and says when it isn't the one golblick needs.
 
+### Fixed
+
+- On a phone or tablet, a playing video's controls didn't come back once they had faded, so there was no way to pause it or go back. A tap on the picture brought them back, and the finger lifting faded them again at once. A tap now shows them, and another hides them.
+
 ## 2026.12.0 - 2026-12-11
 
 ### Added

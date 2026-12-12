@@ -630,7 +630,9 @@ function autoHide(overlay: HTMLElement, video: HTMLVideoElement, parts: HTMLElem
     const low = e.clientY > overlay.clientHeight - Math.max(REACH, overlay.clientHeight / 4);
     if (e.buttons === 0 && (low || (e.clientX < CORNER && e.clientY < CORNER))) show();
   }, true);
-  overlay.addEventListener('pointerleave', expire);
+  // A mouse leaving the picture. A finger leaves on every lift, which would fade
+  // the controls a tap had just brought back.
+  overlay.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') expire(); });
   video.addEventListener('play', idle);
   video.addEventListener('pause', show);
   video.addEventListener('ended', show);
