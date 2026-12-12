@@ -24,9 +24,17 @@ _APPIMAGE_VARIABLES = ("APPIMAGE", "APPDIR", "ARGV0", "OWD")
 
 _ESCAPES = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
 
+#: The first Orbis Reframe that opens a clip trimmed, from ``--in`` and ``--out``.
+TRIMS = (0, 13, 0)
 
-def command(path: str | Path) -> list[str] | None:
-    """The command that opens ``path`` in Orbis Reframe, or None if it isn't installed."""
+
+def command(path: str | Path, trim: tuple[int, int, float, int] | None = None) -> list[str] | None:
+    """The command that opens ``path`` in Orbis Reframe, or None if it isn't installed.
+
+    With ``trim``, ``(first, last, rate, frames)``: the frames kept, both
+    included, of a clip of ``frames`` at ``rate``; only for an Orbis from :data:`TRIMS`.
+    """
+    words = [*_trim_options(trim), str(path)]
     seen = set()
     for directory in _application_dirs():
         for entry in sorted(directory.glob("*.desktop")) if directory.is_dir() else ():
@@ -38,11 +46,25 @@ def command(path: str | Path) -> list[str] | None:
                 continue
             if fields.get("TryExec") and not shutil.which(fields["TryExec"]):
                 continue
-            argv = _exec(fields.get("Exec", ""), str(path))
+            argv = _exec(fields.get("Exec", ""), words)
             if argv and shutil.which(argv[0]):
                 return argv
     found = shutil.which("orbis-reframe")
-    return [found, str(path)] if found else None
+    return [found, *words] if found else None
+
+
+def _trim_options(trim: tuple[int, int, float, int] | None) -> list[str]:
+    """``--in`` and ``--out`` for the frames kept, each left out at the clip's own end.
+
+    Orbis shows the frame nearest a time, so each is a frame's own start: the
+    first kept, and the first after the last kept.  An edge at the clip's end
+    is left to Orbis, which may count the clip a frame longer or shorter.
+    """
+    if trim is None:
+        return []
+    first, last, rate, frames = trim
+    options = ["--in", f"{first / rate:.3f}"] if first > 0 else []
+    return options + (["--out", f"{(last + 1) / rate:.3f}"] if last < frames - 1 else [])
 
 
 def opens(path: str | Path) -> bool:
@@ -140,8 +162,8 @@ def _entry(path: Path) -> dict[str, str]:
     return fields
 
 
-def _exec(value: str, path: str) -> list[str] | None:
-    """The Exec key as a command for ``path``; None if it takes no file.
+def _exec(value: str, given: list[str]) -> list[str] | None:
+    """The Exec key as a command for ``given``, the options and the file; None if it takes no file.
 
     Unescaped as a string value first, then split as the Desktop Entry spec
     quotes arguments, which is a subset of the shell's double quotes.
@@ -154,7 +176,7 @@ def _exec(value: str, path: str) -> list[str] | None:
     argv, took = [], False
     for word in words:
         if word in ("%f", "%F", "%u", "%U"):
-            argv.append(path)
+            argv.extend(given)
             took = True
         elif word in ("%i", "%c", "%k", "%d", "%D", "%n", "%N", "%v", "%m"):
             continue

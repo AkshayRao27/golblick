@@ -492,10 +492,13 @@ def test_orbis_is_in_the_menu_only_when_it_is_installed_and_opens_the_clip(playe
     said, started = [], []
     monkeypatch.setattr(orbis, "launch", started.append)
     monkeypatch.setattr(orbis, "opens", lambda path: path == clip)
+    monkeypatch.setattr(orbis, "version", lambda: (0, 13, 1))
+    view, _ = player()
 
     def item(installed):
-        monkeypatch.setattr(orbis, "command", lambda path: ["orbis-reframe", str(path)] if installed else None)
-        bar = viewer._controls(viewer.VideoView(), clip, lambda text, *a: said.append(text))
+        monkeypatch.setattr(orbis, "command", lambda path, trim=None: (
+            ["orbis-reframe", *([repr(trim)] if trim else []), str(path)] if installed else None))
+        bar = viewer._controls(view, clip, lambda text, *a: said.append(text))
         return next((a for a in bar.findChild(QMenu).actions() if a.text() == "Edit in Orbis Reframe"), None)
 
     assert item(installed=False) is None
@@ -505,11 +508,42 @@ def test_orbis_is_in_the_menu_only_when_it_is_installed_and_opens_the_clip(playe
 
     edit = item(installed=True)
     edit.trigger()
-    assert started == [["orbis-reframe", str(clip)]] and said[-1] == "Opening in Orbis Reframe."
-    # Orbis takes only the file, so a trim made here is said not to go with it.
-    views.save_trim(clip, (1.0, 3.0))
+    assert started[-1] == ["orbis-reframe", str(clip)] and said[-1] == "Opening in Orbis Reframe."
+
+
+def test_orbis_gets_the_trim_kept_only_from_the_version_that_takes_one(player, data, monkeypatch):
+    from PySide6.QtWidgets import QMenu
+
+    from golblick import orbis, viewer
+
+    clip = _clip(data)
+    said, started, version = [], [], [(0, 12, 0)]
+    monkeypatch.setattr(orbis, "launch", started.append)
+    monkeypatch.setattr(orbis, "opens", lambda path: True)
+    monkeypatch.setattr(orbis, "version", lambda: version[0])
+    monkeypatch.setattr(orbis, "command", lambda path, trim=None: ["orbis-reframe", *([repr(trim)] if trim else []),
+                                                                   str(path)])
+    view, _ = player()   # 50 frames at 10 fps
+    view.set_trim((1.2, 3.5))
+    edit = next(a for a in viewer._controls(view, clip, lambda text, *a: said.append(text)).findChild(QMenu).actions()
+                if a.text() == "Edit in Orbis Reframe")
+
     edit.trigger()
-    assert said[-1] == "Opening the full video in Orbis Reframe."
+    assert started[-1] == ["orbis-reframe", str(clip)]
+    assert said[-1] == "Opening the full video in Orbis Reframe. Version 0.13.1 or newer can open a trimmed version of the video."
+    version[0] = None   # it didn't say
+    edit.trigger()
+    assert started[-1] == ["orbis-reframe", str(clip)]
+
+    version[0] = (0, 13, 0)
+    edit.trigger()
+    assert started[-1] == ["orbis-reframe", repr((12, 34, 10.0, 50)), str(clip)]
+    assert said[-1] == "Opening the trimmed video in Orbis Reframe."
+    # One being chosen isn't kept yet, so the kept one goes.
+    view.start_trimming()
+    view.choose(0, 49)
+    edit.trigger()
+    assert started[-1][1] == repr((12, 34, 10.0, 50))
 
 
 # -- The controls fading ----------------------------------------------------------------

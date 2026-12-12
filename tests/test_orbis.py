@@ -186,3 +186,24 @@ def test_orbis_starts_on_its_own_without_this_appimages_variables(monkeypatch):
     assert options["start_new_session"] is True
     assert not {"APPIMAGE", "APPDIR", "ARGV0", "OWD"} & set(options["env"])
     assert options["env"]["HOME"] == "/home/someone"
+
+
+def test_a_trim_goes_before_the_file_as_each_kept_edges_frame_time(desktop, tmp_path):
+    home, _, _ = desktop
+    image = program(tmp_path / "orbis.appimage")
+    entry(home, "orbisreframe.desktop", f"{image} %f")
+
+    # Frames 60 to 150 of 900 at 30000/1001: 2.002 s, and 151 / 29.97 = 5.0384 s.
+    assert orbis.command("/v/c.insv", (60, 150, 30000 / 1001, 900)) == [
+        str(image), "--in", "2.002", "--out", "5.038", "/v/c.insv"]
+    # An edge at the clip's own end is left to Orbis, which may count one frame more or fewer.
+    assert orbis.command("/v/c.insv", (0, 150, 30.0, 900)) == [str(image), "--out", "5.033", "/v/c.insv"]
+    assert orbis.command("/v/c.insv", (60, 899, 30.0, 900)) == [str(image), "--in", "2.000", "/v/c.insv"]
+    assert orbis.command("/v/c.insv", None) == [str(image), "/v/c.insv"]
+
+
+def test_a_trim_goes_with_the_program_on_the_path_too(desktop):
+    _, _, programs = desktop
+    found = program(programs / "orbis-reframe")
+
+    assert orbis.command("/v/c.insv", (5, 9, 10.0, 20)) == [str(found), "--in", "0.500", "--out", "1.000", "/v/c.insv"]

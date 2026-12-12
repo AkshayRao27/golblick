@@ -1338,14 +1338,26 @@ def _controls(view: SphereView, path: Path, say, link: _Link | None = None) -> Q
             edit = menu.addAction(_icon("open_in_new"), "Edit in Orbis Reframe")
 
             def hand_over() -> None:
+                # The kept trim, not one being chosen: Orbis opens what this window plays.
+                trim = None
+                if view.trimmed:
+                    version = orbis.version()
+                    if version is not None and version >= orbis.TRIMS:
+                        trim = (view.first, view.last, view.rate, view.frames)
+                argv = orbis.command(path, trim) if trim is not None else editor
+                if argv is None:
+                    argv, trim = editor, None
                 try:
-                    orbis.launch(editor)
+                    orbis.launch(argv)
                 except OSError as error:
                     say(f"Orbis Reframe didn't start: {error.strerror or error}", 6.0)
                     return
-                # Orbis takes a file and nothing more, so a trim made here can't go with it.
-                say("Opening the full video in Orbis Reframe." if load_trim(path) is not None
-                    else "Opening in Orbis Reframe.")
+                if trim is not None:
+                    say("Opening the trimmed video in Orbis Reframe.")
+                elif view.trimmed:
+                    say("Opening the full video in Orbis Reframe. Version 0.13.1 or newer can open a trimmed version of the video.", 6.0)
+                else:
+                    say("Opening in Orbis Reframe.")
 
             edit.triggered.connect(hand_over)
 
