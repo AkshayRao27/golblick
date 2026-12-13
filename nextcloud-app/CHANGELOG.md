@@ -12,6 +12,7 @@ The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHu
 ### Fixed
 
 - On a phone or tablet, a playing video's controls didn't come back once they had faded, so there was no way to pause it or go back. A tap on the picture brought them back, and the finger lifting faded them again at once. A tap now shows them, and another hides them.
+- A OneR or X3 clip was a frame longer in the sphere player than in the desktop viewer (0:29.6 against 0:29.5, say), so a trim to the end made in the desktop viewer ended a frame early in Nextcloud. Both now count only the frames both lenses recorded.
 
 ## 2026.12.0 - 2026-12-11
 

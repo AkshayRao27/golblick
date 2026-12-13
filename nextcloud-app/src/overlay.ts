@@ -81,18 +81,24 @@ const videoUrl = (fileId: number, etag: string) => generateUrl(config.share
 
 // v is MotionStore::VERSION: the browser keeps a track for a day, and a new one has a new address.
 const motionUrl = (fileId: number, etag: string) => generateUrl(config.share
-  ? `/apps/golblick/s/${config.share}/motion/${fileId}` : `/apps/golblick/motion/${fileId}`) + `?etag=${encodeURIComponent(etag)}&v=7`;
+  ? `/apps/golblick/s/${config.share}/motion/${fileId}` : `/apps/golblick/motion/${fileId}`) + `?etag=${encodeURIComponent(etag)}&v=8`;
 
-/** The steadying track for a video, or null where the server has none (lib/Service/MotionStore). */
-async function loadMotion(fileId: number, etag: string): Promise<Motion | null> {
+/**
+ * The steadying track for a video, or null where the server has none
+ * (lib/Service/MotionStore), with how many frames both lenses have, where the
+ * server could count them.
+ */
+async function loadMotion(fileId: number, etag: string): Promise<(Motion & { lensFrames: number | null }) | null> {
   try {
     const response = await fetch(motionUrl(fileId, etag), { credentials: 'same-origin' });
     if (!response.ok) return null;
-    const data = await response.json() as { period: number; frames: number; q: string; turn: string };
+    const data = await response.json() as { period: number; frames: number; q: string; turn: string; lensFrames?: number };
     const q = int16(data.q);
     const turn = int16(data.turn ?? '');
+    const counted = data.lensFrames;
+    const lensFrames = typeof counted === 'number' && Number.isInteger(counted) && counted > 0 ? counted : null;
     return q.length >= 4 * data.frames && turn.length >= data.frames && data.period > 0
-      ? { period: data.period, frames: data.frames, q, turn } : null;
+      ? { period: data.period, frames: data.frames, q, turn, lensFrames } : null;
   } catch {
     return null;
   }
@@ -350,6 +356,7 @@ export async function openSphere(fileId: number, etag: string, name = '', isVide
     player.preload = 'auto';
     player.src = videoUrl(fileId, answer.videoEtag);
     let period: number | null = null;
+    let lensFrames: number | null = null;
     // A copy cut to a trim starts at the trim's start: the controls work in its time, the server in the clip's.
     const cut = answer.copy ?? null;
     const shift = (trim: Trim | null, by: number): Trim | null => trim && { start: trim.start + by, end: trim.end + by };
@@ -357,6 +364,7 @@ export async function openSphere(fileId: number, etag: string, name = '', isVide
       trim: shift(answer.trim ?? null, -(cut?.start ?? 0)),
       // NTSC's 29.97 until the steadying track says otherwise; the cameras record at it.
       period: () => period ?? 1001 / 30000,
+      frames: () => (lensFrames === null || period === null ? null : lensFrames - Math.round((cut?.start ?? 0) / period)),
       cut: cut !== null,
       save: answer.canSetView ? (trim) => saveTrim(fileId, shift(trim, cut?.start ?? 0)) : null,
       say: (text, seconds = 3) => tell(status, overlay, text, seconds),
@@ -387,6 +395,7 @@ export async function openSphere(fileId: number, etag: string, name = '', isVide
     void loadMotion(fileId, answer.videoEtag).then((motion) => {
       if (closed || !motion || !view) return;
       period = motion.period;
+      lensFrames = motion.lensFrames;
       const steadyOn = preference('golblick-steady', true);
       const lockOn = preference('golblick-lock', true);
       view.setMotion(motion);
@@ -831,6 +840,11 @@ type Trimming = {
   trim: Trim | null;
   cut: boolean;
   period: () => number;
+  /**
+   * How many frames the clip has from the copy's first, where the server
+   * counted both lenses: the copy can hold one more, where one lens ran longer.
+   */
+  frames: () => number | null;
   save: ((trim: Trim | null) => Promise<void>) | null;
   say: (text: string, seconds?: number) => void;
 };
@@ -929,7 +943,11 @@ function videoControls(video: HTMLVideoElement, redraw: () => void, trimming: Tr
   // when the period is slightly off over a long clip.
   const clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
   const period = () => trimming.period();
-  const frames = () => (Number.isFinite(video.duration) && video.duration > 0 ? Math.max(1, Math.round(video.duration / period())) : 1);
+  const frames = () => {
+    const played = Number.isFinite(video.duration) && video.duration > 0 ? Math.round(video.duration / period()) : 1;
+    const clip = trimming.frames();
+    return Math.max(1, clip === null ? played : Math.min(played, clip));
+  };
   const frameAt = (t: number) => Math.max(0, Math.min(frames() - 1, Math.round(t / period() - 0.25)));
   const seekTo = (frame: number) => { video.currentTime = (frame + 0.5) * period(); };
   const current = () => frameAt(video.currentTime);

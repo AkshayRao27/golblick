@@ -36,12 +36,14 @@ final class MotionStore {
 	/**
 	 * Bump when the algorithm changes, so tracks made by the old one are not served; and motionUrl's v in src/overlay.ts with it.
 	 * 7: an X5's tracks paired by field 80, so its record is read with the photo axes.
+	 * 8: lensFrames.
 	 */
-	private const VERSION = 7;
+	private const VERSION = 8;
 
 	public function __construct(
 		private IAppData $appData,
 		private LoggerInterface $logger,
+		private VideoDecoder $decoder,
 	) {
 	}
 
@@ -73,11 +75,13 @@ final class MotionStore {
 	 * frames), `frames`, `q`, base64 of little-endian int16 quaternions
 	 * (w, x, y, z) scaled by 32767, and `turn`, base64 of int16 angles scaled
 	 * by 32767 / pi: how far the following view has turned since frame 0,
-	 * which the player undoes for Direction Lock. Null when the clip can't be
+	 * which the player undoes for Direction Lock. `lensFrames`, when ffprobe
+	 * can say, is how many frames both lenses have: the player's length, as
+	 * the desktop's. Null when the clip can't be
 	 * stabilised: an unmeasured camera, no first-frame time, an unreadable
 	 * record.
 	 *
-	 * @return array{period: float, frames: int, q: string, turn: string}|null
+	 * @return array{period: float, frames: int, q: string, turn: string, lensFrames?: int}|null
 	 */
 	public function track(File $clip): ?array {
 		$name = sprintf('%d-%s-v%d.json', $clip->getId(), $clip->getEtag(), self::VERSION);
@@ -180,13 +184,63 @@ final class MotionStore {
 			$turns .= pack('v', ((int)round($wrapped / M_PI * 32767)) & 0xFFFF);
 		}
 		$count = \count($frames);
+		$lensFrames = $this->lensFrames($clip);
 
 		return [
 			'period' => $count > 1 ? ($frames[$count - 1] - $frames[0]) / ($count - 1) : 1 / 30,
 			'frames' => $count,
 			'q' => base64_encode($packed),
 			'turn' => base64_encode($turns),
-		];
+		] + ($lensFrames === null ? [] : ['lensFrames' => $lensFrames]);
+	}
+
+	/**
+	 * The fewer frames of $clip's two lens streams, as golblick.video.open_clip
+	 * counts them. A OneR's or X3's second lens file can end a frame early,
+	 * and the stitched copy runs to the longer one. Null when ffprobe can't say.
+	 */
+	private function lensFrames(File $clip): ?int {
+		$ffmpeg = $this->decoder->binary();
+		$ffprobe = $ffmpeg === null ? null : \dirname($ffmpeg) . '/ffprobe';
+		$first = VideoStore::localPath($clip);
+		if ($ffprobe === null || !is_executable($ffprobe) || $first === null) {
+			return null;
+		}
+		// A OneR or X3 has its second lens in the _10_ file; an X5 has both lenses in one.
+		$second = null;
+		if (preg_match('/^(VID_\d{8}_\d{6})_00_(\d+\.insv)$/i', $clip->getName(), $m)) {
+			try {
+				$partner = $clip->getParent()->get($m[1] . '_10_' . $m[2]);
+				$second = $partner instanceof File ? VideoStore::localPath($partner) : null;
+			} catch (\Throwable $e) {
+			}
+		}
+		$counts = $second === null
+			? \array_slice($this->frameCounts($ffprobe, $first), 0, 2)
+			: [...\array_slice($this->frameCounts($ffprobe, $first), 0, 1), ...\array_slice($this->frameCounts($ffprobe, $second), 0, 1)];
+
+		return \count($counts) === 2 ? min($counts) : null;
+	}
+
+	/**
+	 * Each video stream's frame count from the file's index, nothing decoded;
+	 * empty if any stream doesn't say.
+	 *
+	 * @return list<int>
+	 */
+	private function frameCounts(string $ffprobe, string $path): array {
+		$out = [];
+		exec(implode(' ', array_map('escapeshellarg', [$ffprobe, '-v', 'error', '-select_streams', 'v',
+			'-show_entries', 'stream=nb_frames', '-of', 'csv=p=0', $path])), $out, $code);
+		$counts = [];
+		foreach ($out as $line) {
+			if (!ctype_digit(trim($line))) {
+				return [];
+			}
+			$counts[] = (int)trim($line);
+		}
+
+		return $code === 0 ? $counts : [];
 	}
 
 	private function folder(): ISimpleFolder {
