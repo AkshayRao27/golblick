@@ -2,7 +2,7 @@
 
 The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHub](https://github.com/AkshayRao27/golblick/releases), which also cover the command-line tool and the desktop viewer. From 2026.12.0 a version is the year, the month and a count of that month's releases.
 
-## Unreleased
+## 2026.12.1 - 2026-12-14
 
 ### Changed
 

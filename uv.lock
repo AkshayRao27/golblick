@@ -30,7 +30,7 @@ wheels = [
 
 [[package]]
 name = "golblick"
-version = "2026.12.0"
+version = "2026.12.1"
 source = { editable = "." }
 
 [package.optional-dependencies]
