@@ -2,6 +2,12 @@
 
 The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHub](https://github.com/AkshayRao27/golblick/releases), which also cover the command-line tool and the desktop viewer. From 2026.12.0 a version is the year, the month and a count of that month's releases.
 
+## Unreleased
+
+### Fixed
+
+- A video that needs to buffer now says "Buffering…" in the middle of the picture. It used to just stop, with the controls still showing it playing, and look stuck. A stitched copy is about 20 Mbit/s, more than many connections from outside the server's network carry, so there it can stop now and then to catch up.
+
 ## 2026.12.1 - 2026-12-14
 
 ### Changed

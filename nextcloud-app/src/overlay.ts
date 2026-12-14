@@ -377,6 +377,7 @@ export async function openSphere(fileId: number, etag: string, name = '', isVide
       view?.attachVideo(player);
       status.remove();
       overlay.append(bar);
+      buffering(overlay, player);
       wake = autoHide(overlay, player, [navigation, bar, close].filter((part): part is HTMLElement => part !== null));
       // The click that opened this counts as permission to play with sound in
       // most browsers; where it doesn't, start muted and let the button unmute.
@@ -523,6 +524,40 @@ function navigationBar(fileId: number, answer: Info | null, view: SphereView,
     bar.append(openingMenu(fileId, answer.view, view, player, status, overlay, isVideo ? controls : null, answer.dropCut));
   }
   return bar;
+}
+
+/**
+ * Says "Buffering…" in the middle of the picture while the video is held up
+ * waiting for data: playing but out of it, or on its way to a new point.
+ * A copy is 20 Mbit/s at 3840 wide, more than many links outside the
+ * server's own network carry, and a stalled video otherwise looks hung: the
+ * picture stops and the controls still show it playing. Not while paused,
+ * and only after a moment: a jump on a fast link can take more than a
+ * second, decoding from a keyframe up to 250 frames back.
+ */
+function buffering(overlay: HTMLElement, video: HTMLVideoElement): void {
+  const DELAY = 1500; // ms
+  const note = document.createElement('div');
+  note.textContent = 'Buffering…';
+  note.style.cssText = 'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:1;padding:6px 12px;'
+    + 'border-radius:16px;background:rgba(0,0,0,.5);color:#fff;font-size:13px;pointer-events:none;';
+  let timer: number | undefined;
+  const update = () => {
+    const waiting = !video.ended && (video.seeking || (!video.paused && video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA));
+    if (!waiting) {
+      window.clearTimeout(timer);
+      timer = undefined;
+      note.remove();
+    } else if (timer === undefined && !note.isConnected) {
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        if (overlay.isConnected) overlay.append(note);
+      }, DELAY);
+    }
+  };
+  for (const type of ['waiting', 'playing', 'pause', 'seeking', 'seeked', 'canplay', 'ended', 'timeupdate', 'emptied']) {
+    video.addEventListener(type, update);
+  }
 }
 
 /**
