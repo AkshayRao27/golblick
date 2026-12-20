@@ -151,7 +151,11 @@ def test_gravity_up_for_a_level_oner_points_where_the_calibration_says(tmp_path)
     along -x rather than +y -- which is exactly the direction that camera's
     ``Calibration.body_roll`` rotates to vertical.  Two independent sources,
     a calibration string and an accelerometer, agreeing on the same axis.
+
+    Not exactly along it: the sensor also sits 1.7° off the lenses, which tips
+    -x by the mounting's y and z parts (w x up, for up = -x).
     """
+    w = [math.radians(d) for d in imu._MOUNTING["Insta360 OneR"]]
     path = write_file(tmp_path / "j.insp", [
         (METADATA, model_record("Insta360 OneR")),
         (IMU, biased(1000, (0.995, 0.0, 0.0, 0.0, 0.0, 0.0))),
@@ -159,8 +163,8 @@ def test_gravity_up_for_a_level_oner_points_where_the_calibration_says(tmp_path)
 
     up = imu.gravity_up(path)
 
-    assert up == pytest.approx((-1.0, 0.0, 0.0), abs=1e-6), (
-        f"a level OneR should read up along -x, got {up}"
+    assert up == pytest.approx((-1.0, -w[2], w[1]), abs=1e-3), (
+        f"a level OneR should read up along -x, tipped by the mounting, got {up}"
     )
 
 
@@ -181,7 +185,7 @@ def test_the_two_measured_cameras_read_the_same_thing_differently(tmp_path):
         ups.append(imu.gravity_up(path))
 
     agreement = sum(a * b for a, b in zip(*ups, strict=True))
-    assert abs(agreement) < 0.01, (
+    assert abs(agreement) < 0.05, (
         f"the two mappings should send the same reading somewhere different, got {ups}"
     )
 
@@ -216,6 +220,20 @@ def test_both_measured_maps_are_reflections():
 
     assert determinant(imu._AXES["Insta360 X5"]) == pytest.approx(-1.0)
     assert determinant(imu._AXES["Insta360 OneR"]) == pytest.approx(-1.0)
+    assert determinant(imu._MAPS["Insta360 OneR"]) == pytest.approx(-1.0), "the mounting turn is a rotation"
+
+
+def test_the_php_port_maps_and_turns_each_camera_the_same():
+    php = (Path(__file__).parents[1] / "nextcloud-app/lib/Insta360/Imu.php").read_text()
+
+    def table(name):
+        block = re.search(name + r" = \[(.*?)\n\t\];", php, re.S)
+        assert block, f"{name} missing from Imu.php"
+        return {model: [float(v) for v in re.findall(r"-?\d+\.\d+", values)]
+                for model, values in re.findall(r"'([^']+)' => (\[.*\]),?$", block.group(1), re.M)}
+
+    assert table("AXES") == {model: [v for row in rows for v in row] for model, rows in imu._AXES.items()}
+    assert table("MOUNTING") == {model: list(turn) for model, turn in imu._MOUNTING.items()}
 
 
 def test_gravity_up_is_still_vertical_for_a_level_x5(tmp_path):
@@ -363,16 +381,25 @@ def test_motion_puts_samples_and_frames_on_one_clock_in_seconds(tmp_path):
     assert len(motion.frame_times) == 27
 
 
-def oner_clip(tmp_path, *, first_frame, readout=None, offset=-12.0, stamps=None, model="Insta360 OneR"):
+def oner_clip(tmp_path, *, first_frame, readout=None, offset=-12.0, stamps=None, model="Insta360 OneR", gyro=(0.0, 0.0, 0.0)):
     """One second of the 56-byte form at 500 Hz on a millisecond clock, and a
     25 fps frame log from 1,000 ms whose exposures alternate, 10 ms and 2 ms."""
-    level = (0.0, -1.0, 0.0, 0.0, 0.0, 0.0)
+    level = (0.0, -1.0, 0.0) + gyro
     samples = b"".join(doubles(1000 + 2 * i, level) for i in range(500))
     stamps = stamps or [1000 + 40 * i for i in range(25)]
     log = b"".join(struct.pack("<qd", stamp, 0.010 if i % 2 == 0 else 0.002) for i, stamp in enumerate(stamps))
     records = [(METADATA, video_metadata(model, first_frame, readout, offset)), (IMU, samples), (0x0400, log)]
     return write_file(tmp_path / "VID_20200710_181901_00_001.insv", records,
                       leading=b"\x00\x00\x00\x18ftypisom")
+
+
+def test_the_gyroscope_gets_the_same_mounting_turn_as_gravity(tmp_path):
+    """Spinning about the axis gravity reads along turns about up, negated by the reflection, with the mounting turn in both."""
+    motion = imu.motion(oner_clip(tmp_path, first_frame=1000, gyro=(0.0, -0.5, 0.0)))
+    up, angular = list(motion.up[:3]), list(motion.angular_velocity[:3])
+
+    assert angular == pytest.approx([-0.5 * u for u in up], abs=1e-9)
+    assert max(abs(u) for u in up) < 0.9999, f"the mounting turn should tip up off the axis, got {up}"
 
 
 def test_the_56_byte_form_counts_frames_off_from_field_24(tmp_path):

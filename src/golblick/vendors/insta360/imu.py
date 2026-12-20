@@ -225,6 +225,37 @@ _AXES = {
     "Insta360 X3": ((0.0, 0.0, -1.0), (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0)),
 }
 
+#: How far a camera's motion sensor sits turned from its lenses, beyond what
+#: the axis map accounts for: a rotation vector in degrees, in the render's
+#: frame, applied after the map, so to the gyroscope as to gravity.  Format
+#: notes, "The OneR's motion sensor sits 1.7° off its lenses".
+_MOUNTING = {
+    # Fitted to Insta360 Studio's levelled exports of 350 stills; a second
+    # body's gyroscope, against its own picture, needs the same turn.
+    "Insta360 OneR": (0.14, 1.34, 1.11),
+}
+
+
+def _mounted(rows, degrees):
+    """The axis map turned by a rotation vector in degrees (Rodrigues' formula)."""
+    if degrees is None or not any(degrees):
+        return rows
+    angle = math.radians(math.sqrt(sum(d * d for d in degrees)))
+    k = [d / math.degrees(angle) for d in degrees]
+    s, c = math.sin(angle), 1.0 - math.cos(angle)
+    turn = [[(1.0 if i == j else 0.0) + c * (k[i] * k[j] - (1.0 if i == j else 0.0)) for j in range(3)] for i in range(3)]
+    turn[0][1] -= s * k[2]
+    turn[0][2] += s * k[1]
+    turn[1][0] += s * k[2]
+    turn[1][2] -= s * k[0]
+    turn[2][0] -= s * k[1]
+    turn[2][1] += s * k[0]
+    return tuple(tuple(sum(turn[i][m] * rows[m][j] for m in range(3)) for j in range(3)) for i in range(3))
+
+
+#: What each reader applies: the axis map, then the mounting turn.
+_MAPS = {model: _mounted(rows, _MOUNTING.get(model)) for model, rows in _AXES.items()}
+
 
 def is_video(path) -> bool:
     """By content: an MP4 (.insv, .lrv) has ``ftyp`` at byte 4; a still is a JPEG."""
@@ -296,7 +327,7 @@ def gravity_up(path) -> tuple[float, float, float]:
     from . import describe  # circular at import time, fine at call time
 
     model = describe(path)["model"]
-    axes = _AXES.get(model)
+    axes = _MAPS.get(model)
     if axes is None:
         raise FormatError(
             f"{path}: the inertial axis mapping for {model!r} has not been measured, only {sorted(_AXES)}; levelling it would be a guess"
@@ -488,7 +519,7 @@ def motion(path) -> Motion:
     if not is_video(path):
         raise FormatError(f"{path}: not a video")
     model = describe(path)["model"]
-    axes = _AXES.get(model)
+    axes = _MAPS.get(model)
     if axes is None:
         raise FormatError(
             f"{path}: the inertial axis mapping for {model!r} has not been measured, only {sorted(_AXES)}; stabilising it would be a guess"

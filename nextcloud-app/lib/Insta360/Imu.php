@@ -69,6 +69,49 @@ final class Imu {
 	];
 
 	/**
+	 * How far a camera's motion sensor sits turned from its lenses, as imu.py's
+	 * _MOUNTING (a test keeps the two equal): a rotation vector in degrees, in
+	 * the render's frame, applied after AXES, so to the gyroscope as to gravity.
+	 */
+	private const MOUNTING = [
+		'Insta360 OneR' => [0.14, 1.34, 1.11],
+	];
+
+	/**
+	 * AXES for this model turned by its MOUNTING, as imu.py's _MAPS; null for
+	 * an unmeasured model.
+	 *
+	 * @return array<int, array<int, float>>|null
+	 */
+	private static function map(string $model): ?array {
+		$rows = self::AXES[$model] ?? null;
+		$degrees = self::MOUNTING[$model] ?? null;
+		if ($rows === null || $degrees === null) {
+			return $rows;
+		}
+		$length = sqrt($degrees[0] ** 2 + $degrees[1] ** 2 + $degrees[2] ** 2);
+		if ($length == 0.0) {
+			return $rows;
+		}
+		[$x, $y, $z] = [$degrees[0] / $length, $degrees[1] / $length, $degrees[2] / $length];
+		$s = sin(deg2rad($length));
+		$c = 1.0 - cos(deg2rad($length));
+		$turn = [
+			[1.0 + $c * ($x * $x - 1.0), $c * $x * $y - $s * $z, $c * $x * $z + $s * $y],
+			[$c * $y * $x + $s * $z, 1.0 + $c * ($y * $y - 1.0), $c * $y * $z - $s * $x],
+			[$c * $z * $x - $s * $y, $c * $z * $y + $s * $x, 1.0 + $c * ($z * $z - 1.0)],
+		];
+		$out = [];
+		for ($i = 0; $i < 3; $i++) {
+			for ($j = 0; $j < 3; $j++) {
+				$out[$i][$j] = $turn[$i][0] * $rows[0][$j] + $turn[$i][1] * $rows[1][$j] + $turn[$i][2] * $rows[2][$j];
+			}
+		}
+
+		return $out;
+	}
+
+	/**
 	 * Seconds per raw timecode unit, by entry stride: imu.py's _CLOCK, which
 	 * says how it was measured. Milliseconds in the 56-byte form,
 	 * microseconds in the 20-byte one.
@@ -141,7 +184,7 @@ final class Imu {
 	 * @return array<int, array<int, float>>
 	 */
 	public static function motionAxes(string $model): array {
-		$axes = self::AXES[$model] ?? null;
+		$axes = self::map($model);
 		if ($axes === null) {
 			throw new FormatError(sprintf(
 				'the inertial axis mapping for "%s" has not been measured; stabilising it would be a guess', $model));
@@ -379,7 +422,7 @@ final class Imu {
 	 * @return array{float, float, float}
 	 */
 	public static function gravityUp(string $record, string $model, ?int $first = null, int $from = 0): array {
-		$axes = self::AXES[$model] ?? null;
+		$axes = self::map($model);
 		if ($axes === null) {
 			throw new FormatError(sprintf(
 				'the inertial axis mapping for "%s" has not been measured (only %s); levelling it would be a guess',

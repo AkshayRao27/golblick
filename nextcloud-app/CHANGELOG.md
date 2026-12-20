@@ -6,6 +6,7 @@ The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHu
 
 ### Fixed
 
+- OneR photos and videos are levelled closer to Insta360 Studio: a photo's horizon is now a median 0.4° from Studio's, where it was 1.8°. The camera's motion sensor sits slightly turned from its lenses, and golblick now allows for it. Previews and stitched copies made before keep their old horizon until they are made again.
 - A video that needs to buffer now says "Buffering…" in the middle of the picture. It used to just stop, with the controls still showing it playing, and look stuck. A stitched copy is about 20 Mbit/s, more than many connections from outside the server's network carry, so there it can stop now and then to catch up.
 
 ## 2026.12.1 - 2026-12-14

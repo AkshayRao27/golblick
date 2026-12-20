@@ -452,6 +452,8 @@ The keyframe records are a 22-byte header followed by an Annex B stream (an HEVC
 | gravity, median of the whole record | stitching optimisation off, FlowState on | 1.0–3.4°, median 2.7° |
 | gravity, first 50 samples (about 0.1 s) | the same | 1.1–2.6°, median 1.9° |
 
+⚠️ Correction (2026-12-20): gravity now also carries the OneR's mounting turn ([The OneR's motion sensor sits 1.7° off its lenses](#the-oners-motion-sensor-sits-17-off-its-lenses)), and frame 0, levelled and faced as a stitch is, sits 0.22–0.88° from FlowState's frame 0 on the four OneR clips.
+
 So Studio's export with stabilisation off is the camera's frame with only the mounting corrected, which is what golblick's calibration route produces; the 1.3° between them is the floor this comparison can measure. Its yaw is 180° from ours on all five (179.3–182.1), as with stills. Gravity levels frame 0 to within about 1.5° of that floor. The start of the record did better on 2 clips and the same on 3; that is too few and too small a difference to tune on, so the whole-record median stays. ⚠️ Five clips from two cameras.
 
 On the X5, record `0x0200` matches Studio's FlowState frame 0 with a correlation of 0.99 and 0.6–3.8° of tilt on three clips, so the camera's own stitch is a levelled picture of the opening frame. Whether it is exactly frame 0 was not checked.
@@ -540,7 +542,7 @@ Fitting angular velocity from the Studio track against the gyroscope over all 48
 | X5 | 0.16 | 1.92 | identity, within 1.4° |
 | OneR | 0.58 | 1.75 | yaw 180°, roll −90° (the mounting angle) |
 
-So no new constants: the measured gravity maps carry over. The one twist is that all three cameras' maps are reflections (determinant −1), and an angular velocity is an axial vector, so it changes sign under one. The units are radians per second: the fitted scale was 0.98 to 1.07. ⚠️ Correction (2026-10-20): not in the 20-byte form, which reads 6.1% short until it is scaled by field 65 ([Record `0x0300` — IMU](#record-0x0300--imu)). A fit with that much scatter could not tell 1.00 from 1.065. The OneR residual is higher because its clip moves little and FlowState's own smoothing shows up in the track. The X3's frame (yaw 180°) was confirmed by the horizon: the opening level matches Studio's FlowState frame 0 to 0.76° with it.
+So no new constants: the measured gravity maps carry over. ⚠️ Correction (2026-12-20): the OneR needs one, a 1.7° turn that the gyroscope shares with gravity ([The OneR's motion sensor sits 1.7° off its lenses](#the-oners-motion-sensor-sits-17-off-its-lenses)). The one twist is that all three cameras' maps are reflections (determinant −1), and an angular velocity is an axial vector, so it changes sign under one. The units are radians per second: the fitted scale was 0.98 to 1.07. ⚠️ Correction (2026-10-20): not in the 20-byte form, which reads 6.1% short until it is scaled by field 65 ([Record `0x0300` — IMU](#record-0x0300--imu)). A fit with that much scatter could not tell 1.00 from 1.065. The OneR residual is higher because its clip moves little and FlowState's own smoothing shows up in the track. The X3's frame (yaw 180°) was confirmed by the horizon: the opening level matches Studio's FlowState frame 0 to 0.76° with it.
 
 ⚠️ Measuring this from the record alone failed. Gravity seen from a turning body moves at the gyroscope's rate, but on a steady clip the accelerometer's noise (about 1°) swamps the motion, and on a carried one its direction swings about 9° in every window with walking. Neither fit explained the data (residual 0.64 to 0.97).
 
@@ -911,6 +913,8 @@ Measured over 358 stills, rendered through this library and compared to the expo
 
 Both encodings pick the same map independently, over **every** OneR still in the library that carries an inertial record: 379 files, not a sample.
 
+⚠️ Correction (2026-12-20): these figures held until 2026-10-01, and the map is a permutation that leaves out a 1.7° turn; see [The OneR's motion sensor sits 1.7° off its lenses](#the-oners-motion-sensor-sits-17-off-its-lenses).
+
 The code's comment on this map recorded a second set of figures for the same comparison (old map, this map, p90, within 5°): 56-byte 9.6°, 1.16°, 3.4°, 92% (285 files); 20-byte 42.9°, 1.06°, 2.4°, 100% (94 files). Which run each table came from is not recorded; they agree on the map.
 
 The **X5 is the control**, twice over. Its map was measured directly against its own stitch long before any of this, and running the same search against Studio returns that same map, with the runner-up 4.5° away: the search changes a map only where the map is wrong.
@@ -922,6 +926,33 @@ The **X5 is the control**, twice over. Its map was measured directly against its
 ⚠️ **Two things recorded here as findings were this defect.** The OneR's 10.8° "residual wobble" after levelling was the map, not the camera. So was the claim that the 20-byte entry encoding could not be reconciled by any signed permutation. The permutation search was correct, but it was scored against the same bad proxy. There was never a second encoding problem. Under the corrected map the two encodings agree to within a tenth of a degree.
 
 ⚠️ **The X3 refusal below is NOT resolved by this.** Its failure is inconsistency *between sessions*, which no fixed mapping of any kind can repair. It remains refused, and still has no export to score against.
+
+### The OneR's motion sensor sits 1.7° off its lenses
+
+Measured **2026-12-20**. The map above is a signed permutation, and on its own it left OneR stills a median 1.79° off Insta360 Studio's levelled exports. Almost all of that is one fixed rotation. Each still's whole rotation to Studio's export was solved by feature matches, as above, and one small rotation w, in the render frame, fitted to all of them: `up_studio ≈ up + w × up`, over the 350 OneR stills within 5°.
+
+| Fitted on | w (degrees: x, y, z) | Median off Studio, on the files not fitted |
+|---|---|---|
+| alternate files, each way | (+0.18, +1.34, +1.18), (+0.10, +1.34, +1.04) | 0.34°, 0.37° |
+| 2020–21 files, then 2023 files | (+0.33, +1.33, +1.10), (+0.02, +1.35, +1.13) | 0.39°, 0.33° |
+| 20-byte (94), 56-byte (256) | (+0.01, +1.30, +1.19), (+0.31, +1.35, +1.10) | |
+| **all 350: `imu._MOUNTING`** | **(+0.14, +1.34, +1.11)** | |
+
+An upright OneR reads up along −x, so stills see little of w's x part, which turns about the vertical: 1.70° of the 1.74° tips the horizon.
+
+The gyroscope, on a second OneR body, needs the same turn. On two tripod clips, the rotation between consecutive frames of the picture was fitted against the gyroscope through the map: the best rotation of its axes was 2.07° about (+0.01, +0.84, +0.54) and 2.09° about (−0.38, +0.89, +0.24). Applied to the stills with no fitting, they leave 0.43° and 0.77° median; reversed, 3.81° and 3.63°. So the turn is the model's, and it applies after the map to both sensors (`imu._MOUNTING`, `Imu::MOUNTING` in the app).
+
+The X5 is the control: no constant holds across its halves (held out, worse in 2 of 4), and its gyroscope against its picture was 0.31° from the map. A 1.4° constant fits the X3's 38 stills (0.90° to 0.50°), but fitted on its earlier half it does nothing for the later (0.85° to 0.82°), so it isn't applied. ⚠️ 38 stills, two sessions dominating.
+
+| Scored against | Before | With the turn |
+|---|---|---|
+| Studio's levelled exports, 372 OneR stills | median 1.81°, p90 2.99°, 4% within 1° | median 0.39°, p90 2.36°, 76% within 1° |
+| Studio's FlowState frame 0, 4 OneR clips (`fit_orientation` tilt, 0.16° steps) | 0.64–2.47° | 0.22–0.88° |
+| Each clip's own picture, gyroscope, 2 tripod clips | 2.07°, 2.09° off the map | 0.57°, 1.05° (the shorter clip, 304 moving frame pairs) |
+
+The stills were fitted and scored on the same files in the first row; held out, as in the table above, they score 0.33–0.39°. Fitting again after the change finds 0.04° left. X3 and X5 results are unchanged to the last digit.
+
+🔴 **2026-10-01 made it worse.** Reading each lens's angles in its own frame turned the OneR's render frame about 0.9°, and the map, measured two days before in the old frame, was not measured again: OneR stills went from 1.13° to 1.79° median off Studio. Even before that most of the 1.13° was this constant (0.97° of tilt; fitted out, 0.36° was left).
 
 ### ⛔ Why the X3 *was* refused — and why that was wrong
 

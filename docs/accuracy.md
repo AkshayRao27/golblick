@@ -8,7 +8,8 @@ This page says how that was checked, and what the *lens agreement* number that `
 
 | Check | Result | Compared against |
 |---|---|---|
-| Horizon level, OneR and X3 | median error 1.0–1.2° | Insta360 Studio's levelled exports of the same photos |
+| Horizon level, OneR | median error 0.4°, 90% within 2.4°, over 372 photos | Insta360 Studio's levelled exports of the same photos |
+| Horizon level, X3 | median error 0.9°, 90% within 1.7°, over 38 photos | the same |
 | Horizon level, X5 | median 0.4°, 90% within 1.2°, worst 3.0°, over 47 photos | the panorama the X5 stores, which the render is aligned to; the 48th is an all-black exposure and is levelled from the motion sensor instead |
 | Photos levelled | 1,432 of 1,438 (the other 6 have no trailer to read) | |
 | Steadied video, horizon | median 0.4–2.3° from Studio's, on six clips from all three cameras (unsteadied: 0.7–11.8°) | Insta360 Studio's FlowState exports of the same clips |
