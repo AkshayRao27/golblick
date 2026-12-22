@@ -574,6 +574,19 @@ Per frame: the tilt between the two steadied horizons, and the yaw shake left (y
 
 ⚠️ On clip 2 the remaining horizon difference is a steady 1.3° about the lens axis, which fits a small fixed rotation between Studio's frame and ours (the X5 frame fit above left about that much). Studio is the reference here, not ground truth, so which of the two is level is not established.
 
+⚠️ Correction (2026-12-22): this table took Studio's frame to be golblick's turned by whole quarter turns (yaw 180° for the X3, identity for the X5, yaw −180° roll −90° for the OneR). Measured, by fitting golblick's raw render, unlevelled and unsteadied, to Studio's export with stabilisation off on frames 0–11 of each clip, it is about 2° away on the OneR ([The OneR's motion sensor sits 1.7° off its lenses](#the-oners-motion-sensor-sits-17-off-its-lenses)), 1.6° on the X3 and 0.5–1.3° on the X5, steady to 0.03° across the frames. And since the X5's render frame turned half a turn (2026-10-18) the X5 identity was wrong outright, so this scorer gave X5 horizons of up to 120°. On the OneR the assumed frame hid the missing mounting turn on clip 5: with Studio's frame measured, clips 4 and 5 were 1.4° and 1.5° off before the turn, where the table above says 1.4° and 0.4°. Scored again through `scene.video_scene` with each clip's measured frame:
+
+| Clip | Camera | Horizon vs Studio, median (p95) | Yaw shake left, rms |
+|---|---|---|---|
+| 1 (tuning) | X5 | 9.1° (25.6°) → 0.65° (0.87°) | 3.5° → 0.18° |
+| 2 | X5 | 7.3° (17.0°) → 2.1° (3.4°) | 2.6° → 0.56° |
+| 3 | X5 | 11.9° (27.2°) → 0.45° (1.75°) | 3.8° → 0.60° |
+| 4 | OneR | 2.8° (21.9°) → 1.3° (2.5°); 1.4° (2.9°) before the mounting turn | 6.6° → 0.86° |
+| 5 | OneR | 0.70° (3.9°) → 0.40° (0.60°); 1.5° (2.1°) before | 0.53° → 0.14° |
+| 6 | X3 | 0.76° (2.4°) → 0.95° (1.05°) | 0.14° → 0.08° |
+
+A seventh clip, a OneR that barely moves, went from 1.2° to 0.32° with the mounting turn. Clip 2 keeps its 2.1° with its own frame measured, so Studio's frame doesn't explain it. The X3's 0.95° is nearly constant (p95 1.05°), much like its stills, 0.9° off Studio.
+
 ⚠️ The heading is not scored. The yaw shake is the difference left after removing its own 0.5 s smoothing, so it says nothing about where the view points over seconds, and there the two differ by design: FlowState follows turns much more slowly. Over three clips the slow heading difference spanned 134°, 137° and 229°, while the camera turned through 202°, 130° and 305°. So FlowState follows partly, somewhere between golblick's 2-second follow and a fixed direction. Which is better depends on the clip. golblick follows by default, so a walk keeps looking ahead, and offers a lock (`stabilise.track(lock=True)`, a toggle in the Nextcloud player) that keeps the opening direction, like Studio's Direction Lock. The lock was not scored against Studio, whose Direction Lock exports were not kept; it is the same attitude with the heading held, and `test_stabilise` checks it holds through a pan.
 
 ⚠️ Correction (2026-10-19): every steadied copy `golblick render` made until then turned each frame from the fourth on by the next frame's turn. The stitch times every stream by its frame number with `setpts=N*den/num/TB`, which ffmpeg works out in floating point and truncates: at 30000/1001, frame 3 came out as 3002 on a lens stream (time base 1/30000) and as 2 on the tables (1001/30000), and the filters that pair their inputs by time stayed one frame apart from there on. It showed as the opposite of steadying: on a walking OneR clip, frames with more than 0.5° of jerk went from 16.7% unsteadied to 24.1% steadied, and to 7.6% once fixed (`round()` in the expression). The Nextcloud worker's copies were not affected: they keep the files' own timestamps, and a frame-brightness comparison against the source lined them up at offset 0.
@@ -942,13 +955,16 @@ An upright OneR reads up along −x, so stills see little of w's x part, which t
 
 The gyroscope, on a second OneR body, needs the same turn. On two tripod clips, the rotation between consecutive frames of the picture was fitted against the gyroscope through the map: the best rotation of its axes was 2.07° about (+0.01, +0.84, +0.54) and 2.09° about (−0.38, +0.89, +0.24). Applied to the stills with no fitting, they leave 0.43° and 0.77° median; reversed, 3.81° and 3.63°. So the turn is the model's, and it applies after the map to both sensors (`imu._MOUNTING`, `Imu::MOUNTING` in the app).
 
-The X5 is the control: no constant holds across its halves (held out, worse in 2 of 4), and its gyroscope against its picture was 0.31° from the map. A 1.4° constant fits the X3's 38 stills (0.90° to 0.50°), but fitted on its earlier half it does nothing for the later (0.85° to 0.82°), so it isn't applied. ⚠️ 38 stills, two sessions dominating.
+Insta360 Studio's own unsteadied OneR video is in the turned frame too (measured 2026-12-22). Its export with stabilisation off sits at the nominal frame turned by 2.06–2.08° about (−0.01, +0.85, +0.53) in golblick's render frame, the same on three OneR clips from 2020 and 2023 (frames 0–11 each, steady to 0.03°). That is within 0.05° of the first tripod clip's gyroscope turn. Applied to the stills with no fitting, it leaves 0.48° median; reversed, 3.84°.
+
+The X5 is the control: no constant holds across its halves (held out, worse in 2 of 4), and its gyroscope against its picture was 0.31° from the map. A 1.4° constant fits the X3's 38 stills (0.90° to 0.50°), but fitted on its earlier half it does nothing for the later (0.85° to 0.82°), so it isn't applied. Studio's X3 video frame is also 1.6° off the nominal one, but that turn makes the stills worse either way round (0.90° to 1.28°, or 1.93° reversed). ⚠️ 38 stills, two sessions dominating.
 
 | Scored against | Before | With the turn |
 |---|---|---|
 | Studio's levelled exports, 372 OneR stills | median 1.81°, p90 2.99°, 4% within 1° | median 0.39°, p90 2.36°, 76% within 1° |
 | Studio's FlowState frame 0, 4 OneR clips (`fit_orientation` tilt, 0.16° steps) | 0.64–2.47° | 0.22–0.88° |
 | Each clip's own picture, gyroscope, 2 tripod clips | 2.07°, 2.09° off the map | 0.57°, 1.05° (the shorter clip, 304 moving frame pairs) |
+| Studio's FlowState export, steadied, 3 OneR clips (Studio's frame measured, see [Against Studio's FlowState](#against-studios-flowstate)) | median 1.4°, 1.5°, 1.2° | 1.3°, 0.40°, 0.32° |
 
 The stills were fitted and scored on the same files in the first row; held out, as in the table above, they score 0.33–0.39°. Fitting again after the change finds 0.04° left. X3 and X5 results are unchanged to the last digit.
 
