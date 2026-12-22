@@ -75,6 +75,7 @@ final class Imu {
 	 */
 	private const MOUNTING = [
 		'Insta360 OneR' => [0.14, 1.34, 1.11],
+		'Insta360 X3' => [0.0, 0.0, -1.2],
 	];
 
 	/**

@@ -228,11 +228,15 @@ _AXES = {
 #: How far a camera's motion sensor sits turned from its lenses, beyond what
 #: the axis map accounts for: a rotation vector in degrees, in the render's
 #: frame, applied after the map, so to the gyroscope as to gravity.  Format
-#: notes, "The OneR's motion sensor sits 1.7° off its lenses".
+#: notes, "The OneR's motion sensor sits 1.7° off its lenses" and "The X3's
+#: motion sensor sits 1.2° off its lenses".
 _MOUNTING = {
     # Fitted to Insta360 Studio's levelled exports of 350 stills; a second
     # body's gyroscope, against its own picture, needs the same turn.
     "Insta360 OneR": (0.14, 1.34, 1.11),
+    # The roll four clips' gyroscopes need against their own picture; the
+    # stills agree on it and not on the other two parts, so it is roll alone.
+    "Insta360 X3": (0.0, 0.0, -1.2),
 }
 
 

@@ -542,7 +542,7 @@ Fitting angular velocity from the Studio track against the gyroscope over all 48
 | X5 | 0.16 | 1.92 | identity, within 1.4° |
 | OneR | 0.58 | 1.75 | yaw 180°, roll −90° (the mounting angle) |
 
-So no new constants: the measured gravity maps carry over. ⚠️ Correction (2026-12-20): the OneR needs one, a 1.7° turn that the gyroscope shares with gravity ([The OneR's motion sensor sits 1.7° off its lenses](#the-oners-motion-sensor-sits-17-off-its-lenses)). The one twist is that all three cameras' maps are reflections (determinant −1), and an angular velocity is an axial vector, so it changes sign under one. The units are radians per second: the fitted scale was 0.98 to 1.07. ⚠️ Correction (2026-10-20): not in the 20-byte form, which reads 6.1% short until it is scaled by field 65 ([Record `0x0300` — IMU](#record-0x0300--imu)). A fit with that much scatter could not tell 1.00 from 1.065. The OneR residual is higher because its clip moves little and FlowState's own smoothing shows up in the track. The X3's frame (yaw 180°) was confirmed by the horizon: the opening level matches Studio's FlowState frame 0 to 0.76° with it.
+So no new constants: the measured gravity maps carry over. ⚠️ Correction (2026-12-20): the OneR needs one, a 1.7° turn that the gyroscope shares with gravity ([The OneR's motion sensor sits 1.7° off its lenses](#the-oners-motion-sensor-sits-17-off-its-lenses)). The one twist is that all three cameras' maps are reflections (determinant −1), and an angular velocity is an axial vector, so it changes sign under one. The units are radians per second: the fitted scale was 0.98 to 1.07. ⚠️ Correction (2026-10-20): not in the 20-byte form, which reads 6.1% short until it is scaled by field 65 ([Record `0x0300` — IMU](#record-0x0300--imu)). A fit with that much scatter could not tell 1.00 from 1.065. The OneR residual is higher because its clip moves little and FlowState's own smoothing shows up in the track. The X3's frame (yaw 180°) was confirmed by the horizon: the opening level matches Studio's FlowState frame 0 to 0.76° with it. ⚠️ Correction (2026-12-22): most of that 0.76° was a turn of the X3's sensor, and with it frame 0 is 0.16° off ([The X3's motion sensor sits 1.2° off its lenses](#the-x3s-motion-sensor-sits-12-off-its-lenses)).
 
 ⚠️ Measuring this from the record alone failed. Gravity seen from a turning body moves at the gyroscope's rate, but on a steady clip the accelerometer's noise (about 1°) swamps the motion, and on a carried one its direction swings about 9° in every window with walking. Neither fit explained the data (residual 0.64 to 0.97).
 
@@ -583,9 +583,9 @@ Per frame: the tilt between the two steadied horizons, and the yaw shake left (y
 | 3 | X5 | 11.9° (27.2°) → 0.45° (1.75°) | 3.8° → 0.60° |
 | 4 | OneR | 2.8° (21.9°) → 1.3° (2.5°); 1.4° (2.9°) before the mounting turn | 6.6° → 0.86° |
 | 5 | OneR | 0.70° (3.9°) → 0.40° (0.60°); 1.5° (2.1°) before | 0.53° → 0.14° |
-| 6 | X3 | 0.76° (2.4°) → 0.95° (1.05°) | 0.14° → 0.08° |
+| 6 | X3 | 0.76° (2.4°) → 0.95° (1.05°); 0.24° (0.35°) with the X3's mounting turn | 0.14° → 0.08° |
 
-A seventh clip, a OneR that barely moves, went from 1.2° to 0.32° with the mounting turn. Clip 2 keeps its 2.1° with its own frame measured, so Studio's frame doesn't explain it. The X3's 0.95° is nearly constant (p95 1.05°), much like its stills, 0.9° off Studio.
+A seventh clip, a OneR that barely moves, went from 1.2° to 0.32° with the mounting turn. Clip 2 keeps its 2.1° with its own frame measured, so Studio's frame doesn't explain it. The X3's 0.95° is nearly constant (p95 1.05°), much like its stills, 0.9° off Studio. ⚠️ Correction (2026-12-22): both were one turn of the X3's sensor, measured from four other clips ([The X3's motion sensor sits 1.2° off its lenses](#the-x3s-motion-sensor-sits-12-off-its-lenses)).
 
 ⚠️ The heading is not scored. The yaw shake is the difference left after removing its own 0.5 s smoothing, so it says nothing about where the view points over seconds, and there the two differ by design: FlowState follows turns much more slowly. Over three clips the slow heading difference spanned 134°, 137° and 229°, while the camera turned through 202°, 130° and 305°. So FlowState follows partly, somewhere between golblick's 2-second follow and a fixed direction. Which is better depends on the clip. golblick follows by default, so a walk keeps looking ahead, and offers a lock (`stabilise.track(lock=True)`, a toggle in the Nextcloud player) that keeps the opening direction, like Studio's Direction Lock. The lock was not scored against Studio, whose Direction Lock exports were not kept; it is the same attitude with the heading held, and `test_stabilise` checks it holds through a pan.
 
@@ -957,7 +957,7 @@ The gyroscope, on a second OneR body, needs the same turn. On two tripod clips, 
 
 Insta360 Studio's own unsteadied OneR video is in the turned frame too (measured 2026-12-22). Its export with stabilisation off sits at the nominal frame turned by 2.06–2.08° about (−0.01, +0.85, +0.53) in golblick's render frame, the same on three OneR clips from 2020 and 2023 (frames 0–11 each, steady to 0.03°). That is within 0.05° of the first tripod clip's gyroscope turn. Applied to the stills with no fitting, it leaves 0.48° median; reversed, 3.84°.
 
-The X5 is the control: no constant holds across its halves (held out, worse in 2 of 4), and its gyroscope against its picture was 0.31° from the map. A 1.4° constant fits the X3's 38 stills (0.90° to 0.50°), but fitted on its earlier half it does nothing for the later (0.85° to 0.82°), so it isn't applied. Studio's X3 video frame is also 1.6° off the nominal one, but that turn makes the stills worse either way round (0.90° to 1.28°, or 1.93° reversed). ⚠️ 38 stills, two sessions dominating.
+The X5 is the control: no constant holds across its halves (held out, worse in 2 of 4), and its gyroscope against its picture was 0.31° from the map. A 1.4° constant fits the X3's 38 stills (0.90° to 0.50°), but fitted on its earlier half it does nothing for the later (0.85° to 0.82°), so it isn't applied. Studio's X3 video frame is also 1.6° off the nominal one, but that turn makes the stills worse either way round (0.90° to 1.28°, or 1.93° reversed). ⚠️ 38 stills, two sessions dominating. ⚠️ Correction (2026-12-22): the X3 does need a turn, a roll alone, which its gyroscope against its own picture showed ([The X3's motion sensor sits 1.2° off its lenses](#the-x3s-motion-sensor-sits-12-off-its-lenses)).
 
 | Scored against | Before | With the turn |
 |---|---|---|
@@ -969,6 +969,28 @@ The X5 is the control: no constant holds across its halves (held out, worse in 2
 The stills were fitted and scored on the same files in the first row; held out, as in the table above, they score 0.33–0.39°. Fitting again after the change finds 0.04° left. X3 and X5 results are unchanged to the last digit.
 
 🔴 **2026-10-01 made it worse.** Reading each lens's angles in its own frame turned the OneR's render frame about 0.9°, and the map, measured two days before in the old frame, was not measured again: OneR stills went from 1.13° to 1.79° median off Studio. Even before that most of the 1.13° was this constant (0.97° of tilt; fitted out, 0.36° was left).
+
+### The X3's motion sensor sits 1.2° off its lenses
+
+Measured **2026-12-22**, as for the OneR, on the one X3 body available. Four handheld X3 clips that move a lot were stitched unlevelled and unsteadied (the first 90 or 120 s of each), and the rotation between consecutive frames of the picture was fitted against the gyroscope through the map:
+
+| Clip | Best rotation of the gyroscope's axes (degrees: x, y, z) |
+|---|---|
+| A (skiing) | (−0.07, +0.15, −0.72) |
+| B | (−0.73, +0.22, −1.64) |
+| C | (−0.53, −0.23, −1.54), at the gyroscope lag that fits it best, −10 ms |
+| D | (−0.59, −0.47, −0.96) |
+| mean | (−0.48, −0.08, −1.21) |
+
+Moving footage is noisier than the OneR's tripod takes. The fit's residual is 0.07–0.15 against 0.026, the answer moves with the gyroscope's time lag, and a moving X5 clip came out 1.1° off the other way (+1.07 about z), where the X5's tripod takes say 0.3°. So no one clip settles it. The four agree on the z part, a roll of −0.7° to −1.6°, and the stills fitted on 2026-12-20 found −1.38° about z too. They don't agree on x: the stills' median, over a grid of x and z turns applied without fitting, is lowest at x = 0, z = −1.2 (0.35°), and the clips' x part of −0.5° makes it worse. So `imu._MOUNTING` takes the clips' mean roll alone, (0, 0, −1.2).
+
+| Scored against | Before | With the turn |
+|---|---|---|
+| Studio's levelled exports, 38 X3 stills | median 0.90°, p90 1.78°, 58% within 1° | median 0.33°, p90 1.04°, 87% within 1° |
+| Studio's FlowState frame 0, X3 clip 6 above | 0.80° | 0.16° |
+| Studio's FlowState export, steadied, the same clip (Studio's frame measured) | median 0.95° (p95 1.05°) | 0.24° (0.35°) |
+
+The stills helped choose the turn, so their score isn't held out; the clip scored against Studio played no part in it. Fitting the stills again after the change finds 0.32° more, and that makes the held-out files worse on all four splits. Studio's own X3 video frame has a −1.1° roll as well; its 1.2° x part is what made it worse on the stills (above). OneR and X5 results don't change. ⚠️ One body, 38 stills and 4 clips.
 
 ### ⛔ Why the X3 *was* refused — and why that was wrong
 
