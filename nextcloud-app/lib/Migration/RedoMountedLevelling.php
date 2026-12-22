@@ -99,7 +99,9 @@ final class RedoMountedLevelling implements IRepairStep {
 		while (($id = $result->fetchOne()) !== false) {
 			$id = (int)$id;
 			// Only a file something was made of is opened, so a library never previewed costs nothing.
-			$previews = $service === null ? [] : $service->getAvailablePreviewsForFile($id);
+			// A generator on current servers: collected, so a file with none is skipped and nothing is deleted mid-read.
+			$found = $service === null ? [] : $service->getAvailablePreviewsForFile($id);
+			$previews = \is_array($found) ? $found : iterator_to_array($found, false);
 			if (($previews === [] && !isset($candidates[$id])) || !$this->needsRedo($id)) {
 				continue;
 			}
