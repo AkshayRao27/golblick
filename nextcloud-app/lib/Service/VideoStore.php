@@ -254,13 +254,18 @@ final class VideoStore {
 	 * frames timed by field 28 (Imu::frameTimes), '-f' the two-band hand-over
 	 * with no lens balance (RemapTables), the gyroscope read at its full scale,
 	 * the X5's rolling shutter and the X5's lens curve from its calibration,
-	 * '-g' an X5's tracks paired with its lenses by field 80 (VideoRenderer);
+	 * '-g' an X5's tracks paired with its lenses by field 80 (VideoRenderer),
+	 * '-h' the OneR's mounting turn (Imu::MOUNTING), which only OneR copies
+	 * need: the rest are carried over (carryForward, RedoOneRLevelling);
 	 * AGENT-NOTES.md, "Video spheres" (Re-stitching after a geometry change).
 	 */
-	public const VERSION = '-g';
+	public const VERSION = '-h';
 
 	/** Earlier VERSIONs, newest first, whose copies still play until a clip is remade. */
-	private const EARLIER = ['-f', '-e', '-d', '-c', ''];
+	private const EARLIER = ['-g', '-f', '-e', '-d', '-c', ''];
+
+	/** What a finished copy leaves in here under its name; anything else is work in progress. */
+	private const FINISHED = ['mp4', 'beside', 'shutter', 'trimmed', 'range'];
 
 	public function nameOf(File $file): string {
 		return self::nameFor($file->getId(), $file->getEtag(), $this->settings->videoWidth());
@@ -438,6 +443,38 @@ final class VideoStore {
 				}
 			}
 		}
+	}
+
+	/**
+	 * After a bump that changes only some clips' copies: renames each finished
+	 * copy marked $from, and what it left in here, to the current VERSION
+	 * where $unchanged($fileId) says the clip's copy would come out the same,
+	 * so the job doesn't stitch it again. The others keep $from and play until
+	 * they are remade. Work in progress is left alone: a copy finished after
+	 * this is stitched once more.
+	 *
+	 * @param callable(int): bool $unchanged
+	 * @return array{carried: int, kept: int} copies renamed, copies left to be remade
+	 */
+	public function carryForward(string $from, callable $unchanged): array {
+		$root = $this->root();
+		$verdicts = [];
+		foreach (self::FINISHED as $suffix) {
+			foreach (glob(($root ?? '/nonexistent') . "/*$from.$suffix") ?: [] as $path) {
+				$name = basename($path, ".$suffix");
+				if (!preg_match('/^(\d+)-[^.]+-\d+' . preg_quote($from, '/') . '$/', $name, $m)) {
+					continue;
+				}
+				$verdicts[$name] ??= $unchanged((int)$m[1]);
+				$target = "$root/" . substr($name, 0, -\strlen($from)) . self::VERSION . ".$suffix";
+				if ($verdicts[$name] && !file_exists($target)) {
+					rename($path, $target);
+				}
+			}
+		}
+		$carried = \count(array_filter($verdicts));
+
+		return ['carried' => $carried, 'kept' => \count($verdicts) - $carried];
 	}
 
 	/** How many copies are marked as saved next to their clips. */

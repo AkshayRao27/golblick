@@ -37,8 +37,9 @@ final class MotionStore {
 	 * Bump when the algorithm changes, so tracks made by the old one are not served; and motionUrl's v in src/overlay.ts with it.
 	 * 7: an X5's tracks paired by field 80, so its record is read with the photo axes.
 	 * 8: lensFrames.
+	 * 9: the OneR's mounting turn (Imu::MOUNTING); other cameras' tracks are unchanged.
 	 */
-	private const VERSION = 8;
+	private const VERSION = 9;
 
 	public function __construct(
 		private IAppData $appData,

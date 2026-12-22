@@ -177,6 +177,23 @@ final class PanoramaStore {
 		return $removed;
 	}
 
+	/**
+	 * Drops these files' cached panoramas, at every width and version; they're rendered again when next needed.
+	 *
+	 * @param array<int, true> $fileIds
+	 */
+	public function forget(array $fileIds): int {
+		$removed = 0;
+		foreach ($this->cacheFolder()->getDirectoryListing() as $entry) {
+			if (isset($fileIds[(int)strtok($entry->getName(), '-')])) {
+				$entry->delete();
+				$removed++;
+			}
+		}
+
+		return $removed;
+	}
+
 	private static function entryName(File $file, int $width): string {
 		return self::entryNameFor($file->getId(), $file->getEtag(), $width);
 	}
