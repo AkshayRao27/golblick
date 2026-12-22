@@ -255,8 +255,8 @@ final class VideoStore {
 	 * with no lens balance (RemapTables), the gyroscope read at its full scale,
 	 * the X5's rolling shutter and the X5's lens curve from its calibration,
 	 * '-g' an X5's tracks paired with its lenses by field 80 (VideoRenderer),
-	 * '-h' the OneR's mounting turn (Imu::MOUNTING), which only OneR copies
-	 * need: the rest are carried over (carryForward, RedoOneRLevelling);
+	 * '-h' the OneR's and X3's mounting turns (Imu::MOUNTING), which only their
+	 * copies need: the rest are carried over (carryForward, RedoMountedLevelling);
 	 * AGENT-NOTES.md, "Video spheres" (Re-stitching after a geometry change).
 	 */
 	public const VERSION = '-h';

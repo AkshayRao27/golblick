@@ -24,24 +24,25 @@ use Psr\Container\ContainerInterface;
 use Psr\Log\LoggerInterface;
 
 /**
- * Once, on upgrading to the OneR's mounting turn (Imu::MOUNTING): has OneR
- * photos' and clips' previews and stitched copies made again, and no other
- * camera's, whose levelling didn't change.
+ * Once, on upgrading to the OneR's and X3's mounting turns (Imu::MOUNTING):
+ * has those cameras' photos' and clips' previews and stitched copies made
+ * again, and no other camera's, whose levelling didn't change.
  *
  * VideoStore::VERSION moved to '-h' for it, and every other clip's copy is
- * renamed to '-h' (VideoStore::carryForward), so the job stitches only the
- * OneR clips again, their old copies playing meanwhile. OneR thumbnails go
+ * renamed to '-h' (VideoStore::carryForward), so the job stitches only OneR
+ * and X3 clips again, their old copies playing meanwhile. Their thumbnails go
  * through Nextcloud's internal PreviewService, as in RefreshPhotoThumbnails,
  * and zoom panoramas through PanoramaStore. A file whose camera can't be read
- * is taken for a OneR: that costs a re-stitch, where the other way round
- * would keep a wrong horizon.
+ * is made again: that costs a re-stitch, where the other way round would keep
+ * a wrong horizon.
  */
-final class RedoOneRLevelling implements IRepairStep {
-	private const DONE = 'oner_mounting_turn';
+final class RedoMountedLevelling implements IRepairStep {
+	private const DONE = 'mounting_turn';
 	private const FROM = '-g';
+	private const MODELS = ['Insta360 OneR', 'Insta360 X3'];
 
 	/** @var array<int, bool> */
-	private array $oneR = [];
+	private array $redo = [];
 
 	public function __construct(
 		private IDBConnection $db,
@@ -56,7 +57,7 @@ final class RedoOneRLevelling implements IRepairStep {
 	}
 
 	public function getName(): string {
-		return 'Make OneR previews and stitched videos again, now that the OneR\'s motion sensor is levelled more closely';
+		return 'Make OneR and X3 previews and stitched videos again, now that their motion sensors are levelled more closely';
 	}
 
 	public function run(IOutput $output): void {
@@ -64,14 +65,14 @@ final class RedoOneRLevelling implements IRepairStep {
 			return;
 		}
 		try {
-			$copies = $this->videos->carryForward(self::FROM, fn (int $id): bool => !$this->isOneR($id));
-			$output->info("golblick: kept {$copies['carried']} stitched copies of other cameras' clips; {$copies['kept']} OneR clips will be stitched again");
+			$copies = $this->videos->carryForward(self::FROM, fn (int $id): bool => !$this->needsRedo($id));
+			$output->info("golblick: kept {$copies['carried']} stitched copies of other cameras' clips; {$copies['kept']} OneR and X3 clips will be stitched again");
 			[$previews, $files, $zoom] = $this->dropPreviews($output);
-			$output->info("golblick: deleted $previews cached previews of $files OneR files and $zoom zoom panoramas");
+			$output->info("golblick: deleted $previews cached previews of $files OneR and X3 files and $zoom zoom panoramas");
 		} catch (\Throwable $e) {
 			// Left undone, so the next upgrade or repair tries again; until then every clip is stitched again.
-			$this->logger->warning('golblick: could not sort OneR copies and previews from the rest', ['app' => 'golblick', 'exception' => $e]);
-			$output->warning('golblick: could not sort OneR copies and previews from the rest: ' . $e->getMessage());
+			$this->logger->warning('golblick: could not sort OneR and X3 copies and previews from the rest', ['app' => 'golblick', 'exception' => $e]);
+			$output->warning('golblick: could not sort OneR and X3 copies and previews from the rest: ' . $e->getMessage());
 			return;
 		}
 		$this->appConfig->setValueBool(Application::APP_ID, self::DONE, true);
@@ -99,7 +100,7 @@ final class RedoOneRLevelling implements IRepairStep {
 			$id = (int)$id;
 			// Only a file something was made of is opened, so a library never previewed costs nothing.
 			$previews = $service === null ? [] : $service->getAvailablePreviewsForFile($id);
-			if (($previews === [] && !isset($candidates[$id])) || !$this->isOneR($id)) {
+			if (($previews === [] && !isset($candidates[$id])) || !$this->needsRedo($id)) {
 				continue;
 			}
 			$redo[$id] = true;
@@ -114,16 +115,16 @@ final class RedoOneRLevelling implements IRepairStep {
 		return [$deleted, $files, $this->panoramas->forget($redo)];
 	}
 
-	/** Whether $id's camera is a OneR, or can't be read; for a clip's other files, the camera of its _00_ file. */
-	private function isOneR(int $id): bool {
-		if (!isset($this->oneR[$id])) {
+	/** Whether $id's camera is a OneR or an X3, or can't be read; for a clip's other files, the camera of its _00_ file. */
+	private function needsRedo(int $id): bool {
+		if (!isset($this->redo[$id])) {
 			$file = $this->open($id);
 			$clip = $file !== null && strcasecmp($file->getExtension(), 'insv') === 0 ? VideoStore::master($file) : $file;
 			$model = $clip === null ? null : self::model($clip);
-			$this->oneR[$id] = $model === null || $model === 'Insta360 OneR';
+			$this->redo[$id] = $model === null || \in_array($model, self::MODELS, true);
 		}
 
-		return $this->oneR[$id];
+		return $this->redo[$id];
 	}
 
 	private static function model(File $file): ?string {

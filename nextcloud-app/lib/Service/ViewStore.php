@@ -151,7 +151,7 @@ final class ViewStore {
 	 * Studio's exports are centred on LensProfile::PHOTO_FORWARD. 0 when the
 	 * clip carries no reading to work it out from.
 	 */
-	/** Bumped when clipForward() changes, so stored defaults are worked out again. 3: an X5's tracks paired by field 80; 4: the OneR's mounting turn. */
+	/** Bumped when clipForward() changes, so stored defaults are worked out again. 3: an X5's tracks paired by field 80; 4: the OneR's and X3's mounting turns. */
 	private const FORWARD_RULE = 4;
 
 	private function clipForward(File $clip): float {
