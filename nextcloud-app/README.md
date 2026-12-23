@@ -59,7 +59,7 @@ The app needs one line added to Nextcloud's config, which tells Nextcloud that `
 
    To do it manually instead, add those lines to the file (create it if it doesn't exist), then run `occ maintenance:mimetype:update-db --repair-filecache`. That command goes through every file Nextcloud knows about, so on a large instance it can take a while.
 
-   Without the mapping, nothing changes. Some apps (Nextcloud's own Maps app, for example) write this file as soon as they're installed. golblick only writes it when you click the button, so nothing in your config changes without you seeing it.
+   Without the mapping, nothing changes. Some apps (Nextcloud's own Maps app, for example) write this file as soon as they're installed. golblick only writes it when you click the button, so nothing in your config changes without you seeing it. The one exception: Nextcloud AIO deletes the file whenever it updates Nextcloud, so golblick puts back the `.insp` and `.insv` lines you had registered during that update.
 
 3. Check the rest of the setup on the same settings page. It lists anything that would stop the app working.
 

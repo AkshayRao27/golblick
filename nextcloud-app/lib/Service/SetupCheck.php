@@ -115,8 +115,8 @@ final class SetupCheck {
 		if ($mime === null) {
 			throw new \RuntimeException("golblick registers no files called .{$extension}.");
 		}
-		$dir = rtrim((string)\OC::$configDir, '/');
-		$path = $dir . '/' . self::MAPPING_FILE;
+		$path = self::mappingPath();
+		$dir = dirname($path);
 
 		$map = [];
 		if (file_exists($path)) {
@@ -150,6 +150,32 @@ final class SetupCheck {
 		$rows = $this->mimeTypes->updateFilecache($extension, $this->mimeTypes->getId($mime));
 
 		return ['written' => $written, 'rows' => $rows];
+	}
+
+	/**
+	 * Registers an extension again if the mapping file has lost it while files
+	 * still carry the type it gave them, so it was registered before. Nextcloud
+	 * AIO deletes the file on every Nextcloud update. Null when there's nothing
+	 * to put back; an extension that was never registered stays unregistered.
+	 *
+	 * @return array{written: bool, rows: int}|null
+	 */
+	public function restore(string $extension): ?array {
+		$path = self::mappingPath();
+		// Read before counting: the count scans the file cache, and nearly every run finds the mapping in place.
+		$map = file_exists($path) ? json_decode((string)file_get_contents($path), true) : [];
+		if (is_array($map) && isset($map[$extension])) {
+			return null;
+		}
+		if ($this->rows($extension, true) === 0) {
+			return null;
+		}
+
+		return $this->register($extension);
+	}
+
+	private static function mappingPath(): string {
+		return rtrim((string)\OC::$configDir, '/') . '/' . self::MAPPING_FILE;
 	}
 
 	/**

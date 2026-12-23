@@ -2,6 +2,12 @@
 
 The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHub](https://github.com/AkshayRao27/golblick/releases), which also cover the command-line tool and the desktop viewer. From 2026.12.0 a version is the year, the month and a count of that month's releases.
 
+## Unreleased
+
+### Fixed
+
+- On Nextcloud AIO, each Nextcloud update deletes `config/mimetypemapping.json`, and with it the `.insp` and `.insv` registration. A `.insp` photo added after that got no panorama and didn't appear in Memories, and a `.insv` video got no thumbnail. golblick now registers both again during the update, if they were registered before.
+
 ## 2026.12.2 - 2026-12-23
 
 ### Fixed

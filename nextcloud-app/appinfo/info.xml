@@ -36,6 +36,7 @@ Optionally, it stitches `.insv` videos too, in the background with ffmpeg, into 
     </background-jobs>
     <repair-steps>
         <post-migration>
+            <step>OCA\Golblick\Migration\RestoreMapping</step>
             <step>OCA\Golblick\Migration\RefreshCopyThumbnails</step>
             <step>OCA\Golblick\Migration\RefreshPhotoThumbnails</step>
             <step>OCA\Golblick\Migration\RedoMountedLevelling</step>
