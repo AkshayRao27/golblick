@@ -389,7 +389,7 @@ final class VideoRender extends TimedJob {
 			try {
 				$started = $this->renderer->start($file, !isset($cpu[$name]), $this->partToStitch($file));
 			} catch (\Throwable $e) {
-				$this->fail($name, $e->getMessage());
+				$this->fail($name, self::reason($e), $e);
 				continue;   // nothing was started; try the next one
 			}
 			$this->appConfig->setValueString(Application::APP_ID, 'video_current', json_encode([
@@ -602,11 +602,32 @@ final class VideoRender extends TimedJob {
 		return $what;
 	}
 
-	private function fail(string $name, string $why): void {
+	/** $e, if given, goes to the log with its trace; $why is what the settings page shows. */
+	private function fail(string $name, string $why, ?\Throwable $e = null): void {
 		$failed = $this->failed();
 		$failed[$name] = substr($why, 0, 300);
 		$this->appConfig->setValueString(Application::APP_ID, 'video_failed', json_encode($failed));
-		$this->logger->warning("golblick: could not stitch video $name: $why", ['app' => 'golblick']);
+		$this->logger->warning("golblick: could not stitch video $name: $why", ['app' => 'golblick'] + ($e === null ? [] : ['exception' => $e]));
+	}
+
+	/**
+	 * $e's message or, since Nextcloud's file exceptions often carry none, its
+	 * class and the line of this app that led to it.
+	 */
+	private static function reason(\Throwable $e): string {
+		$message = trim($e->getMessage());
+		if ($message !== '') {
+			return $message;
+		}
+		[$file, $line] = [$e->getFile(), $e->getLine()];
+		foreach ($e->getTrace() as $frame) {
+			if (str_starts_with($frame['file'] ?? '', \dirname(__DIR__) . '/')) {
+				[$file, $line] = [$frame['file'], $frame['line'] ?? 0];
+				break;
+			}
+		}
+
+		return (new \ReflectionClass($e))->getShortName() . ' with no message, from ' . basename($file) . ':' . $line;
 	}
 
 	/**

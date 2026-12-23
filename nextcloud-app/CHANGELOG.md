@@ -8,6 +8,7 @@ The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHu
 
 - OneR and X3 photos and videos are levelled closer to Insta360 Studio: a photo's horizon is now a median 0.4° from Studio's on the OneR, where it was 1.8°, and 0.3° on the X3, where it was 0.9°. Each camera's motion sensor sits slightly turned from its lenses, and golblick now allows for it. After the upgrade, OneR and X3 previews are made again and their clips are stitched again, each playing its old copy until the new one is ready. X5 previews and copies are kept.
 - A video that needs to buffer now says "Buffering…" in the middle of the picture. It used to just stop, with the controls still showing it playing, and look stuck. A stitched copy is about 20 Mbit/s, more than many connections from outside the server's network carry, so there it can stop now and then to catch up.
+- A clip that couldn't be stitched because a file golblick keeps for it couldn't be read was listed in the admin settings with no reason. It now names the error and where it came from, and the server log has the full trace.
 
 ## 2026.12.1 - 2026-12-14
 
