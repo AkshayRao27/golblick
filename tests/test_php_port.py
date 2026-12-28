@@ -68,3 +68,13 @@ return $read;
 def test_a_keyframe_record_that_ends_at_its_start_code_is_refused():
     with pytest.raises(FormatError):
         keyframe.parse(b"\0" * 22 + b"\0\0\0\x01", None)
+def test_the_seam_goes_the_same_way_where_every_way_costs_the_same():
+    numpy = pytest.importorskip("numpy")
+    from golblick import render
+
+    # Clipped to white in both lenses, a patch of sky costs nothing anywhere.
+    grid = numpy.random.default_rng(1).random((48, 256)) * 20
+    grid[10:30, 40:90] = 0.0
+    path = render._cheapest_cycle(grid)
+    assert php_app.run("use OCA\\Golblick\\Render\\Seam;\nreturn Seam::cheapestCycle($in);",
+                       grid.tolist()) == path.tolist()

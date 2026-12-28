@@ -294,6 +294,7 @@ def _cheapest_cycle(grid):
     rows, columns = grid.shape
     work = numpy.where(numpy.isfinite(grid), grid, 1e9)
     index = numpy.arange(rows)
+    steps = numpy.array([0, -1, 1])
 
     def sweep(initial):
         cost = initial.copy()
@@ -301,10 +302,11 @@ def _cheapest_cycle(grid):
         for column in range(1, columns):
             up = numpy.concatenate(([numpy.inf], cost[:-1]))
             down = numpy.concatenate((cost[1:], [numpy.inf]))
-            stacked = numpy.stack([up, cost, down])
+            # Where all cost the same, as in clipped sky, argmin takes the first: stay on the row.
+            stacked = numpy.stack([cost, up, down])
             choice = numpy.argmin(stacked, axis=0)
             cost = stacked[choice, index] + work[:, column]
-            back[column] = index + (choice - 1)
+            back[column] = index + steps[choice]
         return cost, back
 
     def unwind(back, end):
