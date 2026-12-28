@@ -9,6 +9,7 @@ import base64
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import textwrap
@@ -485,6 +486,38 @@ def test_a_password_the_keyring_wont_keep_is_revoked_and_a_locked_keyring_stops_
     with pytest.raises(keyring.KeyringError):
         nextcloud.link(http_server, lambda page: None, every=0.01)
     assert _Handler.seen == []   # no login started, so no password made
+
+
+def test_linking_outlasts_a_poll_that_fails(http_server, monkeypatch):
+    kept = []
+    monkeypatch.setattr(keyring, "ready", lambda: None)
+    monkeypatch.setattr(keyring, "lookup", lambda attributes, prompt=False: None)
+    monkeypatch.setattr(keyring, "store", lambda label, attributes, secret: kept.append(attributes["user"]))
+    real, failed = nextcloud._request, []
+
+    def flaky(url, *args, **kwargs):
+        if url.endswith("/poll") and not failed:
+            failed.append(url)
+            raise nextcloud.NextcloudError(f"couldn't reach {url}: timed out")
+        return real(url, *args, **kwargs)
+
+    monkeypatch.setattr(nextcloud, "_request", flaky)
+    assert nextcloud.link(http_server, lambda page: None, every=0.01) == "alex"
+    assert failed and kept == ["alex"]
+
+
+def test_an_answer_cut_short_is_said_as_the_server_being_unreachable():
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        def answer():
+            connection, _ = listener.accept()
+            with connection:
+                connection.recv(65536)
+                connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{")
+
+        threading.Thread(target=answer, daemon=True).start()
+        server = nextcloud.Server(f"http://127.0.0.1:{listener.getsockname()[1]}", "alex", "app-pw")
+        with pytest.raises(nextcloud.NextcloudError, match="couldn't reach"):
+            server.info(7)
 
 
 def test_the_servers_clock_is_read_from_its_answers(http_server):

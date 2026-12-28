@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import configparser
 import email.utils
+import http.client
 import json
 import math
 import os
@@ -130,15 +131,15 @@ def _request(url: str, method: str = "GET", body: bytes | None = None, headers: 
     request = urllib.request.Request(url, data=body, method=method,
                                      headers={"User-Agent": _AGENT, **(headers or {})})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as answer:
-            if date is not None:
+        try:
+            answer = urllib.request.urlopen(request, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            answer = exc
+        with answer:
+            if date is not None and answer.headers is not None:
                 date.append(answer.headers.get("Date"))
             return answer.status, answer.read()
-    except urllib.error.HTTPError as exc:
-        if date is not None and exc.headers is not None:
-            date.append(exc.headers.get("Date"))
-        return exc.code, exc.read()
-    except (urllib.error.URLError, OSError) as exc:
+    except (OSError, http.client.HTTPException) as exc:
         raise NextcloudError(f"couldn't reach {url.split('/index.php')[0]}: {getattr(exc, 'reason', exc)}") from exc
 
 
@@ -246,7 +247,11 @@ def link(server: str, show: Callable[[str], object], cancelled: Callable[[], boo
     while time.monotonic() < deadline:
         if cancelled():
             raise NextcloudError("linking was cancelled")
-        status, raw = _request(endpoint, "POST", body, {"Content-Type": "application/x-www-form-urlencoded"})
+        try:
+            status, raw = _request(endpoint, "POST", body, {"Content-Type": "application/x-www-form-urlencoded"})
+        except NextcloudError:
+            # The user may be approving it right now: a password made and never fetched would stay valid, unseen.
+            status = None
         if status == 200:
             got = json.loads(raw)
             try:
