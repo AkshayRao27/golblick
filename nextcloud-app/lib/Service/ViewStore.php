@@ -35,9 +35,16 @@ use OCP\Files\SimpleFS\ISimpleFolder;
  * would also change how its steadying track is read, and copies take hours
  * to make. So a clip's default is where its forward direction sits in the
  * copy, worked out from the same reading of gravity the copy was levelled
- * with, and kept with the view so it isn't read again from the clip.
+ * with, and kept too so it isn't read again from the clip.
  */
 final class ViewStore {
+	/**
+	 * A clip's default has a file of its own, `views/<file id>.default.json`:
+	 * working it out can take seconds, and writing it into the clip's record
+	 * would undo a view or trim set meanwhile.
+	 */
+	private const DEFAULT = '.default';
+
 	public function __construct(
 		private IAppData $appData,
 	) {
@@ -57,7 +64,8 @@ final class ViewStore {
 		if (!$video) {
 			return ['longitude' => 0.0, 'latitude' => 0.0, 'fov' => null, 'chosen' => false];
 		}
-		$default = $stored['default'] ?? null;
+		// Up to 2026.12.2 the default was kept in the same file as the view.
+		$default = $this->read($subject, self::DEFAULT) ?: ($stored['default'] ?? null);
 		if (!\is_array($default) || ($default['etag'] ?? null) !== $subject->getEtag()
 			|| ($default['rule'] ?? null) !== self::FORWARD_RULE) {
 			$longitude = $this->clipForward($subject);
@@ -65,8 +73,7 @@ final class ViewStore {
 				return ['longitude' => 0.0, 'latitude' => 0.0, 'fov' => null, 'chosen' => false];
 			}
 			$default = ['etag' => $subject->getEtag(), 'rule' => self::FORWARD_RULE, 'longitude' => $longitude];
-			// Read afresh: the clip can take seconds to read, and a view or trim may have been set meanwhile.
-			$this->write($subject, ['default' => $default] + $this->read($subject));
+			$this->write($subject, $default, self::DEFAULT);
 		}
 
 		return ['longitude' => (float)$default['longitude'], 'latitude' => 0.0, 'fov' => null, 'chosen' => false];
@@ -206,9 +213,9 @@ final class ViewStore {
 		return $stored;
 	}
 
-	private function read(File $subject): array {
+	private function read(File $subject, string $kind = ''): array {
 		try {
-			$data = json_decode($this->folder()->getFile($subject->getId() . '.json')->getContent(), true);
+			$data = json_decode($this->folder()->getFile($subject->getId() . "$kind.json")->getContent(), true);
 		} catch (NotFoundException $e) {
 			return [];
 		}
@@ -216,9 +223,9 @@ final class ViewStore {
 		return \is_array($data) ? $data : [];
 	}
 
-	private function write(File $subject, array $data): void {
+	private function write(File $subject, array $data, string $kind = ''): void {
 		$folder = $this->folder();
-		$name = $subject->getId() . '.json';
+		$name = $subject->getId() . "$kind.json";
 		if ($data === [] && $folder->fileExists($name)) {
 			$folder->getFile($name)->delete();
 			return;

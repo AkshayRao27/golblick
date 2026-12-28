@@ -196,6 +196,15 @@ return $nc->views->get($clip, true)['longitude'];
 """) == 30
 
 
+def test_a_view_set_just_as_a_clips_default_is_written_is_kept(app):
+    assert app("""
+$clip = $nc->clip('VID_20260101_120000_00_001.insv');
+$nc->config->newFolder('views')->onWrite = static fn () => $nc->views->set($clip, 30.0, 0.0, null);
+$nc->views->get($clip, true);
+return $nc->views->get($clip, true)['longitude'];
+""") == 30
+
+
 def test_a_default_view_isnt_kept_when_the_clip_couldnt_be_opened(app):
     assert app("""
 $clip = $nc->clip('VID_20260101_120000_00_001.insv');

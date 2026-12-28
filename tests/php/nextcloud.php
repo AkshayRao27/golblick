@@ -219,6 +219,8 @@ namespace {
 	/** One of the app's own data folders. */
 	final class AppFolder implements OCP\Files\SimpleFS\ISimpleFolder {
 		public array $files = [];
+		/** Called once before a file is written. */
+		public ?Closure $onWrite = null;
 
 		public function fileExists(string $name): bool {
 			return isset($this->files[$name]);
@@ -229,6 +231,10 @@ namespace {
 		}
 
 		public function newFile(string $name, string $content): void {
+			[$then, $this->onWrite] = [$this->onWrite, null];
+			if ($then !== null) {
+				$then();
+			}
 			$this->files[$name] = new class($content) {
 				public function __construct(public string $content) {
 				}
