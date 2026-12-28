@@ -31,12 +31,23 @@ final class Calibration {
 		$this->globals = $globals;
 	}
 
-	public static function parse(string $text): self {
+	/** @return list<float>|null null when any part is not a number */
+	private static function numbers(string $text): ?array {
 		$parts = explode('_', trim($text));
-		if (\count($parts) < 2) {
-			throw new FormatError('calibration string has too few parts');
+		foreach ($parts as $part) {
+			if (!is_numeric($part)) {
+				return null;
+			}
 		}
-		$values = array_map('floatval', $parts);
+
+		return array_map('floatval', $parts);
+	}
+
+	public static function parse(string $text): self {
+		$values = self::numbers($text);
+		if ($values === null) {
+			throw new FormatError('calibration string has a part that is not a number');
+		}
 
 		$count = (int)$values[0];
 		if ($count !== 2) {
@@ -81,8 +92,8 @@ final class Calibration {
 	 * @return float[]|null
 	 */
 	public static function radialCorrection(string $mei, float $step, int $count): ?array {
-		$values = array_map('floatval', explode('_', trim($mei)));
-		if (\count($values) !== 1 + 2 * 19 + 1 || (int)$values[0] !== 2) {
+		$values = self::numbers($mei);
+		if ($values === null || \count($values) !== 1 + 2 * 19 + 1 || (int)$values[0] !== 2) {
 			return null;
 		}
 		$radius = static function (int $index, float $theta) use ($values): float {
@@ -121,8 +132,8 @@ final class Calibration {
 	 * @return array{float, float, float}|null
 	 */
 	public static function lensOffset(string $polynomial): ?array {
-		$values = array_map('floatval', explode('_', trim($polynomial)));
-		if (\count($values) !== 1 + 2 * 16 + 1 || (int)$values[0] !== 2) {
+		$values = self::numbers($polynomial);
+		if ($values === null || \count($values) !== 1 + 2 * 16 + 1 || (int)$values[0] !== 2) {
 			return null;
 		}
 		$offset = [];

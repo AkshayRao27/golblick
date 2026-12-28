@@ -6,7 +6,7 @@ import php_app
 import pytest
 
 from golblick.errors import FormatError
-from golblick.vendors.insta360 import metadata
+from golblick.vendors.insta360 import calibration, metadata
 
 REFUSED = """
 use OCA\\Golblick\\Insta360\\FormatError;
@@ -49,3 +49,19 @@ def test_a_broken_metadata_record_is_refused_by_both(record):
         metadata.parse(record)
     (answer,) = php_app.run(REFUSED, [base64.b64encode(record).decode()], memory="64M")
     assert answer != "read"
+def test_a_calibration_that_isnt_numbers_is_refused_by_both():
+    lens = "1520_1520_0_0_90"
+    text = f"2_x_{lens}_1500_4560_1520_0_0_90_6080_3040_1"
+    with pytest.raises(calibration.CalibrationError):
+        calibration.parse(text, 5)
+    assert php_app.run("""
+use OCA\\Golblick\\Insta360\\Calibration;
+use OCA\\Golblick\\Insta360\\FormatError;
+$read = [Calibration::lensOffset('2_x' . str_repeat('_1', 32)), Calibration::radialCorrection('2_x' . str_repeat('_1', 38), 1.0, 100)];
+try {
+    $read[] = Calibration::parse($in)->lenses;
+} catch (FormatError $e) {
+    $read[] = null;
+}
+return $read;
+""", text) == [None, None, None]
