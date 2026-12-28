@@ -269,3 +269,22 @@ test('a trim that couldn\'t be saved isn\'t played', async () => {
   assert.match(said, /Couldn't save the trim: disk full/);
   assert.match(again, /Keeps 0:10\.0 of 0:10\.0/);
 });
+
+test('a video that breaks off while playing says so, and not that it is buffering', async () => {
+  const text = await inPage(async () => {
+    await show();
+    video.arrive();
+    await settle();
+    Object.assign(video.state, { readyState: 1 });
+    video.fire('waiting');
+    await settle(1700);
+    const held = screen_().includes('Buffering');
+    Object.assign(video.state, { error: { code: 2 } });
+    video.fire('error');
+    await settle();
+    return [held, screen_()];
+  });
+  assert.equal(text[0], true);
+  assert.match(text[1], /could not be played any further/);
+  assert.doesNotMatch(text[1], /Buffering/);
+});

@@ -426,7 +426,10 @@ export async function openSphere(fileId: number, etag: string, name = '', isVide
       playing.insertBefore(lock.button, playing.lastChild);
     });
     player.addEventListener('error', () => {
-      if (!closed) status.textContent = 'The stitched video could not be played; showing the first frame.';
+      if (closed) return;
+      // Once it has loaded, the status line is gone and the picture is where the video stopped.
+      if (bar.isConnected) tell(status, overlay, 'The video could not be played any further. Go back and open it again to retry.', null);
+      else status.textContent = 'The stitched video could not be played; showing the first frame.';
     }, { once: true });
     return;
   }
@@ -543,7 +546,7 @@ function buffering(overlay: HTMLElement, video: HTMLVideoElement): void {
     + 'border-radius:16px;background:rgba(0,0,0,.5);color:#fff;font-size:13px;pointer-events:none;';
   let timer: number | undefined;
   const update = () => {
-    const waiting = !video.ended && (video.seeking || (!video.paused && video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA));
+    const waiting = !video.ended && video.error === null && (video.seeking || (!video.paused && video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA));
     if (!waiting) {
       window.clearTimeout(timer);
       timer = undefined;
@@ -555,7 +558,7 @@ function buffering(overlay: HTMLElement, video: HTMLVideoElement): void {
       }, DELAY);
     }
   };
-  for (const type of ['waiting', 'playing', 'pause', 'seeking', 'seeked', 'canplay', 'ended', 'timeupdate', 'emptied']) {
+  for (const type of ['waiting', 'playing', 'pause', 'seeking', 'seeked', 'canplay', 'ended', 'timeupdate', 'emptied', 'error']) {
     video.addEventListener(type, update);
   }
 }
@@ -684,13 +687,13 @@ function autoHide(overlay: HTMLElement, video: HTMLVideoElement, parts: HTMLElem
   return show;
 }
 
-/** Shows $text in the status line for a few seconds. */
-function tell(status: HTMLElement, overlay: HTMLElement, text: string, seconds = 3) {
+/** Shows $text in the status line for a few seconds, or for good with null. */
+function tell(status: HTMLElement, overlay: HTMLElement, text: string, seconds: number | null = 3) {
   // Above the turning bar while a video's controls hold the bottom edge.
   status.style.bottom = overlay.querySelector('[data-golblick-controls]') ? '128px' : '16px';
   status.textContent = text;
   overlay.append(status);
-  window.setTimeout(() => { if (status.textContent === text) status.remove(); }, seconds * 1000);
+  if (seconds !== null) window.setTimeout(() => { if (status.textContent === text) status.remove(); }, seconds * 1000);
 }
 
 /** Keep $trim for every file of this clip, or play the whole clip again for null. */

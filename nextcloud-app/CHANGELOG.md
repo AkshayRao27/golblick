@@ -19,6 +19,7 @@ The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHu
 - Opening **Trim** on a clip whose copy had been cut to its trim, and saving without changing anything, cleared the trim. It now sends nothing. To clear the trim there, choose **Play entire video** and save.
 - Choosing **Trim** before the video had loaded offered a single frame to keep, and saving that cleared the clip's trim or cut it to one frame. Now it says that the video has to load first.
 - A trim that couldn't be saved was still used by the open player until the page was reloaded. The player now goes back to the trim that's saved.
+- A video that broke off while playing, because the connection was lost for example, showed nothing or "Buffering…" for good. It now says that it can't be played any further.
 
 ## 2026.12.2 - 2026-12-23
 
