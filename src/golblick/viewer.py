@@ -1199,11 +1199,14 @@ class _Link(QObject):
 
         def work() -> None:
             try:
-                nextcloud.unlink(self.where.server)
+                revoked = nextcloud.unlink(self.where.server)
             except (nextcloud.NextcloudError, keyring.KeyringError, OSError) as exc:
                 self.told.emit(f"Couldn't unlink: {exc}")
                 return
-            self.told.emit(f"Unlinked from {self.host}. Views and trims stay on this computer from now on.")
+            if revoked is False:
+                self.told.emit(f"Unlinked from {self.host}, but it didn't confirm that golblick's password was revoked: check for it in Nextcloud's security settings.")
+            else:
+                self.told.emit(f"Unlinked from {self.host}. Views and trims stay on this computer from now on.")
             self.relinked.emit()
 
         threading.Thread(target=work, daemon=True).start()

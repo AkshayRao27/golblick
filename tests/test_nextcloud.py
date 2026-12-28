@@ -454,7 +454,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         type(self).seen.append(("DELETE", self.path, self.headers, self._body()))
-        self._answer(200, {})
+        self._answer(200, {"ocs": {"meta": {"status": "ok"}, "data": []}})
 
     def date_time_string(self, timestamp=None):
         return super().date_time_string(time.time() + type(self).ahead)
@@ -792,14 +792,37 @@ def test_unlinking_says_whether_the_server_revoked_the_password(monkeypatch):
     forgotten = []
     monkeypatch.setattr(nextcloud.keyring, "lookup", lambda attributes, prompt=False: ("pw", {"user": "alex"}))
     monkeypatch.setattr(nextcloud.keyring, "delete", lambda attributes: forgotten.append(attributes) or 1)
-    monkeypatch.setattr(nextcloud, "_request", lambda *a, **k: (200, b"{}"))
-    assert nextcloud.unlink("https://cloud.example") is True
+    ocs = b'{"ocs":{"meta":{"status":"%s"},"data":[]}}'
+    page = b"<html>Log in</html>"
+    for status, body, revoked in ((200, ocs % b"ok", True), (401, ocs % b"failure", True), (403, ocs % b"failure", False),
+                                  # A sign-on page in front of Nextcloud answered, so Nextcloud was never asked.
+                                  (302, b"", False), (308, b"", False), (200, page, False), (401, page, False)):
+        monkeypatch.setattr(nextcloud, "_request", lambda *a, answer=(status, body), **k: answer)
+        assert nextcloud.unlink("https://cloud.example") is revoked, (status, body)
+    forgotten.clear()
 
     def offline(*a, **k):
         raise nextcloud.NextcloudError("couldn't reach https://cloud.example")
 
     monkeypatch.setattr(nextcloud, "_request", offline)
     # Forgotten here all the same; the password is left for the user to revoke on the server.
-    assert nextcloud.unlink("https://cloud.example") is False and len(forgotten) == 2
+    assert nextcloud.unlink("https://cloud.example") is False and len(forgotten) == 1
     monkeypatch.setattr(nextcloud.keyring, "lookup", lambda attributes, prompt=False: None)
     assert nextcloud.unlink("https://cloud.example") is None
+
+
+def test_the_player_says_when_the_server_didnt_confirm_the_password_was_revoked(monkeypatch):
+    pytest.importorskip("PySide6")
+    from PySide6.QtCore import QObject, Qt
+
+    from golblick import viewer
+
+    monkeypatch.setattr(nextcloud, "place", lambda path: nextcloud.Place("https://cloud.example", "alex", "/a.insp"))
+    parent, said = QObject(), []
+    link = viewer._Link(parent, "a.insp", lambda text, seconds: None)
+    link.told.connect(said.append, Qt.ConnectionType.DirectConnection)
+    monkeypatch.setattr(viewer.threading, "Thread", lambda target, daemon: type("Now", (), {"start": lambda _: target()})())
+    for revoked in (True, False):
+        monkeypatch.setattr(nextcloud, "unlink", lambda server, answer=revoked: answer)
+        link.unlink()
+    assert ["didn't confirm" in text for text in said] == [False, True]

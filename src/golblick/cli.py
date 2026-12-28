@@ -969,7 +969,7 @@ def cmd_link(args: argparse.Namespace) -> int:
         if revoked:
             print(f"Unlinked from {server}; its password for golblick was revoked there.")
         else:
-            print(f"Unlinked from {server}, but it couldn't be reached to revoke golblick's password: revoke it in Nextcloud's security settings.")
+            print(f"Unlinked from {server}, but it didn't confirm that golblick's password was revoked: check for it in Nextcloud's security settings.")
         return 0
 
     def show(page: str) -> None:

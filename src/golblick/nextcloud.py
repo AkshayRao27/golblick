@@ -305,11 +305,12 @@ def link(server: str, show: Callable[[str], object], cancelled: Callable[[], boo
 def _revoke(linked: Server) -> bool:
     """Ask the server to revoke ``linked``'s app password: whether it's gone (401: it already was)."""
     try:
-        status, _ = _request(f"{linked.url}/ocs/v2.php/core/apppassword", "DELETE", None, linked.headers,
-                             linked.timeout)
+        status, raw = _request(f"{linked.url}/ocs/v2.php/core/apppassword", "DELETE", None, linked.headers,
+                               linked.timeout)
     except NextcloudError:
         return False
-    return status < 400 or status == 401
+    # A sign-on page in front of the server can answer instead, with a redirect, 200 or 401: only Nextcloud's own counts.
+    return status in (200, 401) and b'"ocs"' in raw
 
 
 def unlink(server: str) -> bool | None:
