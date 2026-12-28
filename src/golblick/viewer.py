@@ -1341,7 +1341,11 @@ def _controls(view: SphereView, path: Path, say, link: _Link | None = None) -> Q
         for action in edits:
             action.setToolTip("This file is read-only on Nextcloud." if read_only else "")
         here.setEnabled(not read_only)
-        reset.setEnabled(not read_only and load_view(path) is not None)
+        try:
+            chosen = load_view(path)
+        except OSError:   # renamed or removed since it was opened
+            chosen = None
+        reset.setEnabled(not read_only and chosen is not None)
         if isinstance(view, VideoView):
             trimmable()
 
@@ -1387,15 +1391,25 @@ def _controls(view: SphereView, path: Path, say, link: _Link | None = None) -> Q
 
     more.clicked.connect(show_menu)
 
+    def save(chosen: dict | None) -> bool:
+        try:
+            save_view(path, chosen)
+        except OSError as exc:   # renamed or removed since it was opened, or a full disk
+            say(f"Couldn't save the view: {exc}", None)
+            return False
+        return True
+
     def keep() -> None:
-        save_view(path, {"longitude": view.longitude, "latitude": view.latitude, "fov": view.fov})
+        if not save({"longitude": view.longitude, "latitude": view.latitude, "fov": view.fov}):
+            return
         reset.setEnabled(True)
         say("The file now opens facing this way.")
         if link is not None:
             link.sync(edited=True)
 
     def forget() -> None:
-        save_view(path, None)
+        if not save(None):
+            return
         reset.setEnabled(False)
         view.look(0.0, 0.0, 75.0)
         say("The file now opens facing the way it was shot.")

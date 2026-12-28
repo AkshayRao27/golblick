@@ -551,6 +551,27 @@ def test_a_trim_from_the_server_while_choosing_one_is_kept_on_cancel(player):
     assert view.trim == (2.5, 4.0) and view.target == 25
 
 
+def test_a_view_that_cannot_be_saved_says_so(player, data):
+    from PySide6.QtWidgets import QMenu
+
+    from golblick import viewer
+
+    clip, said = _clip(data), []
+    views.save_view(clip, {"longitude": 10.0, "latitude": 0.0, "fov": 75.0})
+    view, _ = player()
+    view.look(30.0, 5.0, 60.0)
+    menu = viewer._controls(view, clip, lambda text, *a: said.append(text)).findChild(QMenu)
+    items = {a.text(): a for a in menu.actions()}
+    clip.rename(data / "renamed.insv")
+
+    items["Open facing this way"].trigger()
+    items["Reset point of view"].trigger()
+    assert len(said) == 2 and all(text.startswith("Couldn't save the view: ") for text in said)
+    assert (view.longitude, view.latitude, view.fov) == (30.0, 5.0, 60.0)
+    menu.aboutToShow.emit()
+    assert not items["Reset point of view"].isEnabled()
+
+
 def test_trim_is_in_the_menu_once_the_clip_has_loaded(player, tmp_path):
     from golblick import viewer
 
