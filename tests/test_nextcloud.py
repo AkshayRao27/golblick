@@ -476,7 +476,7 @@ def _basic(login, password):
 def test_linking_waits_for_the_browser_and_keeps_the_app_password_in_the_keyring(http_server, monkeypatch):
     kept = {}
     monkeypatch.setattr(keyring, "ready", lambda: None)
-    monkeypatch.setattr(keyring, "lookup", lambda attributes, prompt=False: None)
+    monkeypatch.setattr(keyring, "lookup_all", lambda attributes, prompt=False: [])
     monkeypatch.setattr(keyring, "store", lambda label, attributes, secret: kept.update(
         label=label, attributes=attributes, secret=secret))
     shown = []
@@ -491,7 +491,7 @@ def test_linking_waits_for_the_browser_and_keeps_the_app_password_in_the_keyring
 
 def test_linking_again_revokes_the_password_it_replaces(http_server, monkeypatch):
     monkeypatch.setattr(keyring, "ready", lambda: None)
-    monkeypatch.setattr(keyring, "lookup", lambda attributes, prompt=False: ("old-pw", {"user": "alex"}))
+    monkeypatch.setattr(keyring, "lookup_all", lambda attributes, prompt=False: [("old-pw", {"user": "alex"})])
     monkeypatch.setattr(keyring, "store", lambda label, attributes, secret: None)
 
     nextcloud.link(http_server, lambda page: None, every=0.01)
@@ -503,7 +503,7 @@ def test_linking_again_revokes_the_password_it_replaces(http_server, monkeypatch
 def test_a_password_the_keyring_wont_keep_is_revoked_and_a_locked_keyring_stops_before_the_login(
         http_server, monkeypatch):
     monkeypatch.setattr(keyring, "ready", lambda: None)
-    monkeypatch.setattr(keyring, "lookup", lambda attributes, prompt=False: None)
+    monkeypatch.setattr(keyring, "lookup_all", lambda attributes, prompt=False: [])
 
     def refuse(label, attributes, secret):
         raise keyring.KeyringError("the keyring stayed locked, so the password wasn't stored")
@@ -528,7 +528,7 @@ def test_a_password_the_keyring_wont_keep_is_revoked_and_a_locked_keyring_stops_
 def test_linking_outlasts_a_poll_that_fails(http_server, monkeypatch):
     kept = []
     monkeypatch.setattr(keyring, "ready", lambda: None)
-    monkeypatch.setattr(keyring, "lookup", lambda attributes, prompt=False: None)
+    monkeypatch.setattr(keyring, "lookup_all", lambda attributes, prompt=False: [])
     monkeypatch.setattr(keyring, "store", lambda label, attributes, secret: kept.append(attributes["user"]))
     real, failed = nextcloud._request, []
 
@@ -543,21 +543,47 @@ def test_linking_outlasts_a_poll_that_fails(http_server, monkeypatch):
     assert failed and kept == ["alex"]
 
 
-def test_linking_as_another_user_leaves_only_the_new_password_in_the_keyring(http_server, monkeypatch):
-    # As the Secret Service keeps them: an item is replaced only by one with all the same attributes.
-    items = [({**nextcloud._keyring_attributes(http_server), "user": "sam"}, "old-pw")]
+class Ring(list):
+    """The keyring as the Secret Service keeps it: an item is replaced only by one with all the same attributes."""
 
-    def matching(attributes):
-        return [item for item in items if attributes.items() <= item[0].items()]
+    def __init__(self, monkeypatch, server, *kept):
+        super().__init__(({**nextcloud._keyring_attributes(server), "user": user}, password) for user, password in kept)
+        monkeypatch.setattr(keyring, "ready", lambda: None)
+        for name in ("lookup_all", "lookup", "store", "delete"):
+            monkeypatch.setattr(keyring, name, getattr(self, name))
 
-    monkeypatch.setattr(keyring, "ready", lambda: None)
-    monkeypatch.setattr(keyring, "lookup", lambda attributes, prompt=False: next(
-        ((secret, dict(kept)) for kept, secret in matching(attributes)), None))
-    monkeypatch.setattr(keyring, "store", lambda label, attributes, secret: items.append((dict(attributes), secret)))
-    monkeypatch.setattr(keyring, "delete", lambda attributes: [items.remove(item) for item in matching(attributes)])
+    def lookup_all(self, attributes, prompt=False):
+        return [(password, dict(kept)) for kept, password in self if attributes.items() <= kept.items()]
+
+    def lookup(self, attributes, prompt=False):
+        return next(iter(self.lookup_all(attributes)), None)
+
+    def store(self, label, attributes, password):
+        self[:] = [item for item in self if item[0] != attributes] + [(dict(attributes), password)]
+
+    def delete(self, attributes):
+        self[:] = [item for item in self if not attributes.items() <= item[0].items()]
+
+
+@pytest.mark.parametrize("before", [[("sam", "old-pw")], [("sam", "old-pw"), ("alex", "older-pw")],
+                                    [("alex", "older-pw"), ("sam", "old-pw")]])
+def test_linking_leaves_only_the_new_password_in_the_keyring_and_valid(http_server, monkeypatch, before):
+    ring = Ring(monkeypatch, http_server, *before)
 
     assert nextcloud.link(http_server, lambda page: None, every=0.01) == "alex"
+    assert [(kept["user"], password) for kept, password in ring] == [("alex", "app-pw")]
     assert nextcloud.connect(http_server).headers["Authorization"] == _basic("alex", "app-pw")
+    revoked = {r[2]["Authorization"] for r in _Handler.seen if r[0] == "DELETE"}
+    assert revoked == {_basic(*each) for each in before}
+
+
+def test_unlinking_revokes_every_password_kept_for_the_server(http_server, monkeypatch):
+    # Before 2027.1, linking as someone else kept both.
+    ring = Ring(monkeypatch, http_server, ("sam", "old-pw"), ("alex", "app-pw"))
+
+    assert nextcloud.unlink(http_server) is True and not ring
+    assert [r[2]["Authorization"] for r in _Handler.seen if r[0] == "DELETE"] == [_basic("sam", "old-pw"),
+                                                                                  _basic("alex", "app-pw")]
 
 
 def test_an_answer_cut_short_is_said_as_the_server_being_unreachable():
@@ -790,7 +816,7 @@ def test_a_bus_without_a_keyring_is_said_plainly(tmp_path):
 
 def test_unlinking_says_whether_the_server_revoked_the_password(monkeypatch):
     forgotten = []
-    monkeypatch.setattr(nextcloud.keyring, "lookup", lambda attributes, prompt=False: ("pw", {"user": "alex"}))
+    monkeypatch.setattr(nextcloud.keyring, "lookup_all", lambda attributes, prompt=False: [("pw", {"user": "alex"})])
     monkeypatch.setattr(nextcloud.keyring, "delete", lambda attributes: forgotten.append(attributes) or 1)
     ocs = b'{"ocs":{"meta":{"status":"%s"},"data":[]}}'
     page = b"<html>Log in</html>"
@@ -807,7 +833,7 @@ def test_unlinking_says_whether_the_server_revoked_the_password(monkeypatch):
     monkeypatch.setattr(nextcloud, "_request", offline)
     # Forgotten here all the same; the password is left for the user to revoke on the server.
     assert nextcloud.unlink("https://cloud.example") is False and len(forgotten) == 1
-    monkeypatch.setattr(nextcloud.keyring, "lookup", lambda attributes, prompt=False: None)
+    monkeypatch.setattr(nextcloud.keyring, "lookup_all", lambda attributes, prompt=False: [])
     assert nextcloud.unlink("https://cloud.example") is None
 
 

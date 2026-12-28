@@ -377,20 +377,26 @@ def ready() -> None:
         _Keyring(bus)._default()
 
 
-@_bus_errors
 def lookup(attributes: dict[str, str], prompt: bool = False) -> tuple[str, dict[str, str]] | None:
     """The secret kept under ``attributes``, with all the attributes it was kept under; or None.
 
     A locked keyring counts as none unless ``prompt`` is set, in which case the
     keyring asks the user to unlock it.
     """
+    return next(iter(lookup_all(attributes, prompt)), None)
+
+
+@_bus_errors
+def lookup_all(attributes: dict[str, str], prompt: bool = False) -> list[tuple[str, dict[str, str]]]:
+    """Every secret kept under ``attributes``, as :func:`lookup` gives one; in no order that lasts."""
+    found = []
     with _Bus() as bus:
         keyring = _Keyring(bus)
         for item in keyring.find(attributes, prompt):
             (kept,) = bus.call(_SERVICE, item, "org.freedesktop.DBus.Properties", "Get", "ss",
                                "org.freedesktop.Secret.Item", "Attributes")
-            return keyring.secret(item).decode(), dict(kept[1])
-    return None
+            found.append((keyring.secret(item).decode(), dict(kept[1])))
+    return found
 
 
 @_bus_errors

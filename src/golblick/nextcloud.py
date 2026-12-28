@@ -265,7 +265,7 @@ def link(server: str, show: Callable[[str], object], cancelled: Callable[[], boo
     attributes = _keyring_attributes(server)
     # Opened before the login, so a password the server makes always has somewhere to go.
     keyring.ready()
-    previous = keyring.lookup(attributes, prompt=True)
+    previous = keyring.lookup_all(attributes, prompt=True)
     status, raw = _request(f"{server}/index.php/login/v2", "POST", b"")
     try:
         start = json.loads(raw) if status == 200 else None
@@ -291,12 +291,13 @@ def link(server: str, show: Callable[[str], object], cancelled: Callable[[], boo
             except keyring.KeyringError:
                 _revoke(Server(server, got["loginName"], got["appPassword"]))
                 raise
-            # The password this one replaces in the keyring would otherwise stay valid, unseen, on the server.
-            if previous is not None and previous[0] != got["appPassword"]:
-                _revoke(Server(server, previous[1].get("user", ""), previous[0]))
-            # Kept under another user's name it isn't replaced, and could be the one found from now on.
-            if previous is not None and previous[1].get("user") not in (None, got["loginName"]):
-                keyring.delete({**attributes, "user": previous[1]["user"]})
+            for password, kept in previous:
+                # The password this one replaces in the keyring would otherwise stay valid, unseen, on the server.
+                if password != got["appPassword"]:
+                    _revoke(Server(server, kept.get("user", ""), password))
+                # Kept under another user's name it isn't replaced, and could be the one found from now on.
+                if kept.get("user") not in (None, got["loginName"]):
+                    keyring.delete({**attributes, "user": kept["user"]})
             return got["loginName"]
         time.sleep(every)
     raise NextcloudError("the login wasn't approved in time")
@@ -319,10 +320,10 @@ def unlink(server: str) -> bool | None:
     Offline, the password stays listed in Nextcloud's security settings, to revoke there.
     Raises KeyringError when the keyring stays locked.
     """
-    found = keyring.lookup(_keyring_attributes(server), prompt=True)
-    if found is None:
+    found = keyring.lookup_all(_keyring_attributes(server), prompt=True)
+    if not found:
         return None
-    revoked = _revoke(Server(server, found[1].get("user", ""), found[0]))
+    revoked = all([_revoke(Server(server, kept.get("user", ""), password)) for password, kept in found])
     keyring.delete(_keyring_attributes(server))
     return revoked
 
