@@ -191,6 +191,7 @@ class Server:
         self._clock(date[0] if date else None, sent, time.time())
         if status == 401:
             raise NextcloudError(f"{self.url} no longer accepts golblick's password; link it again", status)
+        self._refuse_redirect(status)
         if status >= 400:
             try:
                 detail = json.loads(raw).get("error") or json.loads(raw).get("message")
@@ -202,6 +203,11 @@ class Server:
         except ValueError as exc:
             raise NextcloudError(f"{self.url} didn't answer as the golblick app does; is it installed?",
                                  status) from exc
+
+    def _refuse_redirect(self, status: int) -> None:
+        """urllib follows a redirect only for a GET: any other request that got one hasn't been carried out."""
+        if 300 <= status < 400:
+            raise NextcloudError(f"{self.url} redirected golblick to another address ({status})", status)
 
     def _clock(self, date: str | None, sent: float, received: float) -> None:
         try:
@@ -221,6 +227,7 @@ class Server:
                                                          "Content-Type": "application/xml"}, self.timeout)
         if status == 401:
             raise NextcloudError(f"{self.url} no longer accepts golblick's password; link it again", status)
+        self._refuse_redirect(status)
         if status != 207:
             raise NextcloudError(f"{where.remote} isn't on {self.url} ({status})", status)
         found = ElementTree.fromstring(raw).find(".//{http://owncloud.org/ns}fileid")

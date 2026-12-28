@@ -611,6 +611,38 @@ def test_a_redirect_to_another_host_doesnt_take_the_password_along(http_server):
     assert seen == [None]
 
 
+@pytest.fixture
+def redirecting():
+    """A server that answers every request with an empty 308, as Caddy does for http on a site that has https."""
+    class Moved(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def answer(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(308)
+            self.send_header("Location", "https://cloud.example" + self.path)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_PUT = do_DELETE = do_PROPFIND = answer
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Moved)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+
+
+def test_a_view_the_server_only_redirected_isnt_taken_for_sent(redirecting):
+    server = nextcloud.Server(redirecting, "alex", "app-pw")
+    for write in (lambda: server.set_view(7, {"longitude": 1.0, "latitude": 2.0, "fov": None}),
+                  lambda: server.set_trim(7, None),
+                  lambda: server.file_id(nextcloud.Place(redirecting, "alex", "/a.insp"))):
+        with pytest.raises(nextcloud.NextcloudError, match="another address") as refused:
+            write()
+        assert refused.value.status == 308
+
+
 def test_the_servers_clock_is_read_from_its_answers(http_server):
     _Handler.ahead = 3600.0
     server = nextcloud.Server(http_server, "alex", "app-pw")
