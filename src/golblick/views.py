@@ -109,13 +109,24 @@ def _stamp(record: dict, kind: str, at: float | None, synced: bool) -> None:
         record.setdefault("synced", {})[kind] = at
 
 
-def save_view(path: str | Path, view: dict | None, at: float | None = None, synced: bool = False) -> None:
+def _changed_since(record: dict, kind: str, at: float | None) -> bool:
+    """Whether ``kind`` has changed since its time was read as ``at``; None doesn't ask."""
+    times = record.get("at")
+    return at is not None and float((times.get(kind) if isinstance(times, dict) else None) or 0.0) != at
+
+
+def save_view(path: str | Path, view: dict | None, at: float | None = None, synced: bool = False,
+              expected: float | None = None) -> bool:
     """Make ``view`` (longitude, latitude, fov) where ``path`` opens, or forget it with None.
 
     ``at`` is when it was chosen, now if None; ``synced`` says a linked
-    Nextcloud server already has it (golblick.nextcloud).
+    Nextcloud server already has it (golblick.nextcloud).  With ``expected``,
+    the time last read for it (0 for none), a view changed since is kept
+    instead: whether ``view`` was saved.
     """
-    def change(record: dict) -> None:
+    def change(record: dict) -> bool:
+        if _changed_since(record, "view", expected):
+            return False
         for k in _VIEW:
             record.pop(k, None)
         if view is not None:
@@ -123,8 +134,9 @@ def save_view(path: str | Path, view: dict | None, at: float | None = None, sync
             if view.get("fov") is not None:
                 record["fov"] = round(float(view["fov"]), 2)
         _stamp(record, "view", at, synced)
+        return True
 
-    _update(path, change)
+    return _update(path, change)
 
 
 def load_trim(path: str | Path) -> tuple[float, float] | None:
@@ -139,22 +151,25 @@ def load_trim(path: str | Path) -> tuple[float, float] | None:
 
 
 def save_trim(path: str | Path, trim: tuple[float, float] | None, at: float | None = None,
-              synced: bool = False) -> None:
+              synced: bool = False, expected: float | None = None) -> bool:
     """Keep only ``(start, end)`` of a clip, in seconds; None brings the whole clip back.
 
     The clip itself isn't touched: a trim is where the player and ``golblick
-    render --trimmed`` start and stop.  ``at`` and ``synced`` as for :func:`save_view`.
+    render --trimmed`` start and stop.  ``at``, ``synced`` and ``expected`` as for :func:`save_view`.
     """
     if trim is not None and not 0 <= trim[0] < trim[1]:
         raise ValueError(f"a trim has to start before it ends: {trim}")
 
-    def change(record: dict) -> None:
+    def change(record: dict) -> bool:
+        if _changed_since(record, "trim", expected):
+            return False
         record.pop("trim", None)
         if trim is not None:
             record["trim"] = {"start": round(float(trim[0]), 3), "end": round(float(trim[1]), 3)}
         _stamp(record, "trim", at, synced)
+        return True
 
-    _update(path, change)
+    return _update(path, change)
 
 
 def sync_state(path: str | Path) -> dict:

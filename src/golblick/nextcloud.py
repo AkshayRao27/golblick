@@ -333,8 +333,7 @@ def sync(path: str | Path, heading: float = 0.0, folders: list[tuple[Path, Place
     server = server or connect(where.server)
     if server is None:
         return set()
-    state = views.sync_state(path)
-    known = state["nextcloud"]
+    known = views.sync_state(path)["nextcloud"]
     # Records are kept by name and size, so a copy elsewhere shares one: the id is only for the path it was found at.
     cached = known.get("file") if (known.get("server"), known.get("remote")) == (where.server, where.remote) else None
 
@@ -363,25 +362,33 @@ def sync(path: str | Path, heading: float = 0.0, folders: list[tuple[Path, Place
     changed = set()
     can_set = bool(info.get("canSetView"))
     views.remember_read_only(path, not can_set)
-    at, synced = state["at"], state["synced"]
     # The server's times are by its clock: counted on this computer's, so a clock that's off here
     # doesn't decide which change is newer.
     offset = getattr(server, "offset", None) or 0.0
 
-    def settle(kind: str, local, remote, remote_at: float, send: Callable, keep: Callable, same) -> None:
+    def settle(kind: str, load: Callable, remote, send: Callable, save: Callable, same) -> None:
+        remote_at = float(info.get(f"{kind}At") or 0.0)
         remote_at = remote_at - offset if remote_at else 0.0
-        local_at = float(at.get(kind) or 0.0)
-        pending = local_at > float(synced.get(kind) or 0.0)
-        if pending and not can_set:
-            return   # Read-only on the server: the change stays on this computer.
-        if pending and local_at >= remote_at:
+        # A server that keeps times and has none here was never told: a file uploaded again, say. Not a clear.
+        never = remote is None and f"{kind}At" in info and not remote_at
+        while True:
+            state = views.sync_state(path)
+            local, local_at = load(path), float(state["at"].get(kind) or 0.0)
+            # Any difference, not only a later time: the clock here may have been set back in between.
+            pending = local_at != float(state["synced"].get(kind) or 0.0) or (never and local is not None)
+            if not pending or (can_set and local_at < remote_at):
+                break
+            if not can_set:
+                return   # Read-only on the server: the change stays on this computer.
             send(local)
-            keep(local, local_at)
-            return
+            # A change made here while the server answered goes too.
+            if save(path, local, at=local_at, synced=True, expected=local_at):
+                return
         # Within 2 s is the same time: the offset is measured to about a second, afresh each time.
-        if not same(local, remote) or abs(local_at - remote_at) > 2.0:
-            keep(remote, remote_at)
-            if not same(local, remote):
+        differs = not same(local, remote)
+        if differs or abs(local_at - remote_at) > 2.0:
+            kept = save(path, remote, at=remote_at, synced=True, expected=local_at)
+            if kept and differs:
                 changed.add(kind)
 
     view = info.get("view") or {}
@@ -399,13 +406,11 @@ def sync(path: str | Path, heading: float = 0.0, folders: list[tuple[Path, Place
                                   "latitude": round(max(-90.0, min(90.0, local["latitude"])), 2),
                                   "fov": None if fov is None else round(max(10.0, min(120.0, fov)), 1)})
 
-    settle("view", views.load_view(path), remote_view, float(info.get("viewAt") or 0.0), send_view,
-           lambda value, when: views.save_view(path, value, at=when, synced=True), _same_view)
+    settle("view", views.load_view, remote_view, send_view, views.save_view, _same_view)
 
     if info.get("video") and "trim" in info:
         trim = info.get("trim")
         remote_trim = None if not trim else (float(trim["start"]), float(trim["end"]))
-        settle("trim", views.load_trim(path), remote_trim, float(info.get("trimAt") or 0.0),
-               lambda local: server.set_trim(file_id, local),
-               lambda value, when: views.save_trim(path, value, at=when, synced=True), _same_trim)
+        settle("trim", views.load_trim, remote_trim, lambda local: server.set_trim(file_id, local),
+               views.save_trim, _same_trim)
     return changed

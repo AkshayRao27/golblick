@@ -309,6 +309,62 @@ def test_a_file_that_isnt_synced_or_a_server_that_isnt_linked_is_left_alone(sync
     assert nextcloud.sync(clip, folders=folders) == set()
 
 
+def test_a_replaced_file_the_server_knows_nothing_about_gets_the_view_and_trim_kept_here(synced):
+    clip, folders = synced
+    old = FakeServer()
+    views.save_view(clip, {"longitude": 30.0, "latitude": 0.0, "fov": 75.0})
+    views.save_trim(clip, (1.0, 2.0))
+    nextcloud.sync(clip, folders=folders, server=old)
+
+    # Deleted and uploaded again: under its new id nothing was ever set, which isn't the same as cleared.
+    fresh = FakeServer()
+    assert nextcloud.sync(clip, folders=folders, server=fresh) == set()
+    assert fresh.sent == [("view", {"longitude": 30.0, "latitude": 0.0, "fov": 75.0}), ("trim", (1.0, 2.0))]
+    assert views.load_trim(clip) == (1.0, 2.0)
+
+    # Cleared there, it is cleared here.
+    cleared = FakeServer(view_at=time.time() + 60, trim_at=time.time() + 60)
+    assert nextcloud.sync(clip, folders=folders, server=cleared) == {"view", "trim"}
+    assert views.load_view(clip) is None and views.load_trim(clip) is None
+
+
+def test_a_change_made_after_this_computers_clock_was_set_back_is_still_sent(synced):
+    clip, folders = synced
+    now = time.time()
+    # Synced while the clock here was a day fast; it has been put right since.
+    views.save_trim(clip, (1.0, 5.0), at=now + 86400, synced=True)
+    server = FakeServer(trim=(1.0, 5.0), trim_at=now - 60)
+
+    views.save_trim(clip, (2.0, 6.0))
+    assert nextcloud.sync(clip, folders=folders, server=server) == set()
+    assert server.sent == [("trim", (2.0, 6.0))] and views.load_trim(clip) == (2.0, 6.0)
+
+
+@pytest.mark.parametrize("during", ["info", "set_trim"])
+@pytest.mark.parametrize("before", [True, False])
+def test_a_change_made_while_the_server_answers_isnt_undone_by_the_answer(synced, during, before):
+    clip, folders = synced
+    server = FakeServer(trim=(1.0, 5.0), trim_at=time.time() - 60)
+    if during == "set_trim":
+        views.save_trim(clip, (2.0, 6.0))
+    answer = getattr(server, during)
+
+    def edited_meanwhile(*args):
+        setattr(server, during, answer)
+        if before:
+            views.save_trim(clip, (3.0, 7.0))
+        result = answer(*args)
+        if not before:
+            views.save_trim(clip, (3.0, 7.0))
+        return result
+
+    setattr(server, during, edited_meanwhile)
+    nextcloud.sync(clip, folders=folders, server=server)
+    assert views.load_trim(clip) == (3.0, 7.0)
+    nextcloud.sync(clip, folders=folders, server=server)
+    assert server.trim == (3.0, 7.0) and views.load_trim(clip) == (3.0, 7.0)
+
+
 # -- The server, over HTTP --------------------------------------------------------------
 
 
