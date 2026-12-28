@@ -475,7 +475,8 @@ final class VideoRender extends TimedJob {
 			}
 		}
 		$trim = $this->views->trim($file);
-		$cut = $this->store->trimmedOf($name);
+		// What the copy next to the clip was cut to, unless that one is only waiting to be replaced.
+		$cut = $this->store->isBeside($name) ? $this->store->trimmedOf($name) : null;
 		try {
 			if ($trim === null) {
 				if (is_file($full)) {
@@ -732,6 +733,7 @@ final class VideoRender extends TimedJob {
 			$removed++;
 			$bytes += $size;
 			$this->store->dropMarkers($fileId);
+			$this->store->dropTrimmed($fileId);
 		}
 
 		return ['removed' => $removed, 'bytes' => $bytes];

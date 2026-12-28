@@ -58,3 +58,42 @@ $nc->renderer->abandon($name);
 usleep(200000);
 return [$state, is_dir("/proc/$pid")];
 """) == ["running", False]
+@pytest.mark.parametrize("change", [
+    "$nc->settings->setVideoWidth(3840);",
+    "rename(\"$nc->videos/$name.trimmed\", \"$nc->videos/$old.trimmed\"); rename(\"$nc->videos/$name.beside\", \"$nc->videos/$old.beside\");",
+], ids=["another size", "another version"])
+def test_a_cut_copy_is_still_known_as_one_while_the_clip_waits_to_be_stitched_again(app, change):
+    assert app(f"""
+$clip = $nc->clip('VID_20260101_120000_00_001.insv', null, 'cut');
+$name = $nc->store->nameOf($clip);
+$old = substr($name, 0, -2) . '-g';
+$nc->store->markTrimmed($name, ['start' => 1.0, 'end' => 2.0]);
+{change}
+return $nc->store->cutOf($clip);
+""") == {"start": 1.0, "end": 2.0}
+
+
+def test_a_cut_copy_is_still_known_as_one_when_its_trim_is_cleared_and_the_whole_is_gone(app):
+    assert app("""
+$clip = $nc->clip('VID_20260101_120000_00_001.insv', null, 'cut');
+$nc->store->markTrimmed($nc->store->nameOf($clip), ['start' => 1.0, 'end' => 2.0]);
+$nc->job->queueCut($clip->getId());
+$nc->cron();
+// Queued to be stitched again; the cut copy stays, and plays, until then.
+return [$nc->beside($clip), isset($nc->store->finishedNames()[$nc->store->nameOf($clip)]), $nc->store->cutOf($clip)];
+""") == ["cut", False, {"start": 1.0, "end": 2.0}]
+
+
+def test_a_cut_copy_is_still_known_as_one_while_the_new_whole_copy_waits_to_replace_it(app):
+    assert app("""
+use OCA\\Golblick\\Service\\VideoStore;
+$clip = $nc->clip('VID_20260101_120000_00_001.insv', null, 'cut');
+$nc->store->markTrimmed($nc->store->nameOf($clip), ['start' => 1.0, 'end' => 2.0]);
+$nc->settings->setVideoWidth(3840);
+$new = $nc->store->nameOf($clip);
+file_put_contents("$nc->videos/$new.part.mp4", 'whole');
+$nc->renderer->finish($new, $clip->getId());
+$waiting = [$nc->store->cutOf($clip), $nc->store->cutOf(VideoStore::beside($clip))];
+$nc->renderer->publish($clip, $new);
+return [...$waiting, $nc->store->cutOf(VideoStore::beside($clip))];
+""") == [None, {"start": 1.0, "end": 2.0}, None]

@@ -156,17 +156,34 @@ final class VideoStore {
 		return ['start' => (float)$data['start'], 'end' => (float)$data['end']];
 	}
 
-	/** @param array{start: float, end: float}|null $trim */
+	/**
+	 * Record the trim the copy just saved next to the clip was cut to. It
+	 * replaces one recorded under another version's or width's name, and
+	 * stands for as long as that copy does, also while the clip waits to be stitched again.
+	 *
+	 * @param array{start: float, end: float}|null $trim
+	 */
 	public function markTrimmed(string $name, ?array $trim): void {
 		$root = $this->root();
 		if ($root === null) {
 			return;
 		}
-		if ($trim === null) {
-			@unlink("$root/$name.trimmed");
-		} else {
+		$this->dropTrimmed((int)$name);
+		if ($trim !== null) {
 			@file_put_contents("$root/$name.trimmed", json_encode(['start' => $trim['start'], 'end' => $trim['end']]));
 		}
+	}
+
+	/** Forgets the trim of $fileId's copy next to it, for when that copy goes. */
+	public function dropTrimmed(int $fileId): void {
+		foreach ($this->trimmedFiles($fileId) as $path) {
+			@unlink($path);
+		}
+	}
+
+	/** @return list<string> */
+	private function trimmedFiles(int $fileId): array {
+		return glob(($this->root() ?? '/nonexistent') . "/$fileId-*.trimmed") ?: [];
 	}
 
 	/**
@@ -224,7 +241,10 @@ final class VideoStore {
 			return null;
 		}
 
-		return $this->trimmedOf($this->nameOf($master));
+		// Under the name that copy had, which can be another version's or width's than the clip's now.
+		$trimmed = $this->trimmedFiles($master->getId())[0] ?? null;
+
+		return $trimmed === null ? null : $this->trimmedOf(basename($trimmed, '.trimmed'));
 	}
 
 	/** Whether $name's copy has been saved next to its clip (its full copy may still be in here too). */
@@ -419,7 +439,11 @@ final class VideoStore {
 		return $removed;
 	}
 
-	/** Drops older versions or widths of the same file once a new one is finished. */
+	/**
+	 * Drops older versions or widths of the same file once a new one is
+	 * finished. Not the trim of the copy next to the clip, which stays until
+	 * the new one takes its place (markTrimmed).
+	 */
 	public function dropOthers(int $fileId, string $keep): void {
 		foreach (glob(($this->root() ?? '/nonexistent') . "/$fileId-*.mp4") ?: [] as $path) {
 			if (basename($path, '.mp4') !== $keep && !str_ends_with($path, '.part.mp4')) {
@@ -436,11 +460,9 @@ final class VideoStore {
 				@unlink($path);
 			}
 		}
-		foreach (['trimmed', 'range'] as $marker) {
-			foreach (glob(($this->root() ?? '/nonexistent') . "/$fileId-*.$marker") ?: [] as $path) {
-				if (basename($path, ".$marker") !== $keep) {
-					@unlink($path);
-				}
+		foreach (glob(($this->root() ?? '/nonexistent') . "/$fileId-*.range") ?: [] as $path) {
+			if (basename($path, '.range') !== $keep) {
+				@unlink($path);
 			}
 		}
 	}
@@ -482,12 +504,11 @@ final class VideoStore {
 		return \count(glob(($this->root() ?? '/nonexistent') . '/*.beside') ?: []);
 	}
 
-	/** Forgets that $fileId's copy was saved next to it, so it's made again. */
+	/** Forgets that $fileId's copy was saved next to it, so it's made again. The trim it was cut to is dropTrimmed()'s. */
 	public function dropMarkers(int $fileId): void {
 		foreach (glob(($this->root() ?? '/nonexistent') . "/$fileId-*.beside") ?: [] as $path) {
 			$base = substr($path, 0, -\strlen('.beside'));
 			@unlink($path);
-			@unlink("$base.trimmed");
 			// A trimmed clip's full copy is still in here, and still needs it.
 			if (!is_file("$base.mp4")) {
 				@unlink("$base.shutter");
