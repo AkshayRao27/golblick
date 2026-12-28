@@ -33,16 +33,23 @@ def view_key(path: str | Path) -> str:
     return f"{path.name}:{path.stat().st_size}"
 
 
-def _records() -> dict:
+def _records() -> dict | None:
+    """Every record, or None from a damaged file; raises OSError for one that's there but can't be read."""
     try:
         records = json.loads(views_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
-    return records if isinstance(records, dict) else {}
+    except ValueError:
+        return None
+    return records if isinstance(records, dict) else None
 
 
 def _record(path: str | Path) -> dict:
-    record = _records().get(view_key(path))
+    key = view_key(path)
+    try:
+        record = (_records() or {}).get(key)
+    except OSError:
+        return {}
     return record if isinstance(record, dict) else {}
 
 
@@ -70,7 +77,8 @@ def _update(path: str | Path, change) -> bool:
 
 
 def _write(path: str | Path, change) -> bool:
-    records = _records()
+    stored = _records()
+    records = stored or {}
     key = view_key(path)
     record = records.get(key)
     record = dict(record) if isinstance(record, dict) else {}
@@ -84,8 +92,19 @@ def _write(path: str | Path, change) -> bool:
     target = views_path()
     partial = target.with_suffix(".part")
     partial.write_text(json.dumps(records, indent=1, sort_keys=True), encoding="utf-8")
+    if stored is None:
+        _set_aside(target)
     partial.replace(target)
     return True
+
+
+def _set_aside(target: Path) -> None:
+    """Keep a damaged file, and any kept before it, for what can still be read out of it by hand."""
+    aside, n = target.with_name(f"{target.name}.damaged"), 1
+    while aside.exists():
+        n += 1
+        aside = target.with_name(f"{target.name}.damaged-{n}")
+    target.replace(aside)
 
 
 def load_view(path: str | Path) -> dict | None:

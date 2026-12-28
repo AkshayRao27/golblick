@@ -125,6 +125,41 @@ def test_two_golblicks_writing_at_once_lose_nothing(data):
     assert [clip.name for clip in clips if views.load_trim(clip) is None] == []
 
 
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root can read any file")
+def test_a_store_that_cant_be_read_is_left_alone(data):
+    first, second = _clip(data), _clip(data, "VID_20260101_120000_00_002.insv")
+    views.save_trim(first, (1.0, 2.0))
+    views.views_path().chmod(0)
+    assert views.load_trim(first) is None
+
+    with pytest.raises(PermissionError):
+        views.save_trim(second, (3.0, 4.0))
+
+    views.views_path().chmod(0o600)
+    assert views.load_trim(first) == (1.0, 2.0)
+
+
+@pytest.mark.parametrize("damage", [
+    lambda text: text[:len(text) // 2],
+    lambda text: b"",
+    lambda text: b"\xff" + text,
+    lambda text: b"[" + text + b"]",
+], ids=["cut short", "empty", "not text", "not records"])
+def test_a_damaged_store_is_set_aside_before_a_new_one_is_written(data, damage):
+    clip = _clip(data)
+    kept = []
+    for _ in range(2):
+        views.save_trim(clip, (1.0, 2.0))
+        kept.append(damage(views.views_path().read_bytes()))
+        views.views_path().write_bytes(kept[-1])
+        assert views.load_trim(clip) is None
+        views.save_view(clip, {"longitude": 30, "latitude": 5, "fov": None})
+        assert views.load_view(clip) == {"longitude": 30, "latitude": 5, "fov": None}
+
+    folder = views.views_path().parent
+    assert [(folder / name).read_bytes() for name in ("views.json.damaged", "views.json.damaged-2")] == kept
+
+
 # -- Keeping the two sides the same ----------------------------------------------------
 
 
