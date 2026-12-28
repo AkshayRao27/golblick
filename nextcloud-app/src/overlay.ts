@@ -1197,7 +1197,8 @@ function videoControls(video: HTMLVideoElement, redraw: () => void, trimming: Tr
     switch (e.key) {
       case 'i': case 'I': setIn(); return true;
       case 'o': case 'O': setOut(); return true;
-      case 'Enter': finish(true); return true;
+      // The button in focus is Cancel: that's what Enter presses.
+      case 'Enter': finish(e.target !== cancel); return true;
       case 'Escape': finish(false); return true;
       default: return false;
     }

@@ -329,3 +329,21 @@ test('a clip stitched since it was last opened plays without reloading the page'
   assert.match(first, /hasn't been stitched yet/);
   assert.ok(played);
 });
+
+test('Enter on the Cancel button cancels', async () => {
+  const [requests, trimming] = await inPage(async () => {
+    await show();
+    video.arrive();
+    button('Trim').click();
+    video.currentTime = frame(30);
+    press('i');
+    const cancel = button('Cancel trimming (Esc)');
+    cancel.focus();
+    // A real key: the browser clicks a focused button on Enter unless the page took the key.
+    if (press('Enter', cancel)) cancel.click();
+    await settle();
+    return [window.requests, document.querySelector('[data-golblick-trimming]') !== null];
+  });
+  assert.deepEqual(requests, []);
+  assert.equal(trimming, false);
+});
