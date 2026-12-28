@@ -342,6 +342,54 @@ def test_skipping_frames_to_keep_up_leaves_the_sound_playing(player, monkeypatch
     assert [s.closed for s in Speaker.made] == [False] and view._speaker is Speaker.made[0]
 
 
+def test_a_seek_that_gives_no_frame_does_not_stop_the_next_one(player):
+    view, clock = player()
+    ended = []
+    view.ended.connect(ended.append)
+    _run(view, clock, 5)
+    _Decoder.breaks = 40
+    view.seek(45)
+    _run(view, clock, 3)
+    assert ended == ["Invalid data found"] and not view.playing
+
+    view.seek(10)
+    _run(view, clock, 3)
+    assert view._shown == 10 and _Decoder.made[-1].closed is False
+
+
+def test_a_seek_asked_for_while_one_fails_is_still_made(player):
+    view, clock = player()
+    _run(view, clock, 5)
+    _Decoder.breaks = 40
+    view.seek(45)
+    view.seek(10)
+    _run(view, clock, 3)
+    assert view.playing and 10 <= view._shown < 40
+
+
+def test_play_after_a_clip_broke_off_tries_again_from_there(player):
+    view, clock = player()
+    _Decoder.breaks = 20
+    _play_out(view, clock, [])
+    assert not view.playing and view.target == 19
+    _Decoder.breaks = None
+
+    view.play()
+    clock.now = 1.9
+    shown = _play_out(view, clock, [])
+    assert shown == list(range(19, 50))   # none skipped to catch up
+
+
+def test_play_at_the_end_of_a_clip_shorter_than_it_says_starts_it_again(player):
+    view, clock = player()
+    _Decoder.ends = 48
+    _play_out(view, clock, [])
+    assert view.target == 47
+
+    view.play()
+    assert view.target == 0
+
+
 def test_seeking_a_trimmed_clip_stays_inside_it(player):
     view, _ = player((1.0, 2.0))
     view.seek(0)

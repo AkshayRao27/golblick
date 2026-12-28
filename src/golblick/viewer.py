@@ -634,6 +634,7 @@ class VideoView(SphereView):
         self._startup = 0.5                           # how long decoding last took to start, seconds
         self._restarted = 0.0                         # when it last started, by time.monotonic()
         self._timing = False                          # its first frame hasn't come yet
+        self._over = False                            # the clip has run out, maybe before the last frame it says it has
         self._skipping_said = False
         self._changed = 0.0                           # when the frame on screen last changed, by time.monotonic()
         self._keyframes: tuple[float, float] | None = None   # playback.keyframe_spacing, once read
@@ -764,8 +765,10 @@ class VideoView(SphereView):
         if self.video is None:
             return
         first, last = self.selection
-        if not first <= self.target < last:
+        if self._over or not first <= self.target < last:
             self.seek(first)
+        elif self._decoder is None:
+            self.seek(self.target)   # decoding failed here: try again
         self.playing = True
         self.playing_changed.emit(True)
         if self._speaker is not None:
@@ -834,6 +837,7 @@ class VideoView(SphereView):
             self._pending = frame
             return
         self._target = frame
+        self._over = False
         self._stop_decoding()
         self._held = None
         self._restarted = time.monotonic()
@@ -902,6 +906,13 @@ class VideoView(SphereView):
                 self._held = frame   # a catch-up started ahead: wait for the clock
                 break
             if frame is None:
+                self._over = self._decoder is not None and not decoder.error
+                self._drop_decoder()
+                self._waiting = False
+                if self._pending is not None:
+                    pending, self._pending = self._pending, None
+                    self.seek(pending)
+                    return
                 self._tick.stop()
                 self.playing = False
                 self._running = False
