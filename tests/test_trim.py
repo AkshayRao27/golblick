@@ -540,6 +540,17 @@ def test_dragging_a_handle_moves_that_end_and_shows_its_frame(player):
     assert view.selection == (4, 4) and view.target == 40   # away from the handles: only goes there
 
 
+def test_a_trim_from_the_server_while_choosing_one_is_kept_on_cancel(player):
+    view, _ = player((1.0, 2.0))
+    view.start_trimming()
+    view.choose(3, 30)
+    view.set_trim((2.5, 4.0))
+    assert view.selection == (3, 30)   # what's being chosen stays
+
+    view.finish_trimming(keep=False)
+    assert view.trim == (2.5, 4.0) and view.target == 25
+
+
 def test_trim_is_in_the_menu_once_the_clip_has_loaded(player, tmp_path):
     from golblick import viewer
 

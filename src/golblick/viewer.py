@@ -709,10 +709,12 @@ class VideoView(SphereView):
 
     def set_trim(self, trim: tuple[float, float] | None) -> None:
         """Keep only ``trim`` of the clip, as :meth:`show_video` does: a trim changed elsewhere, on a linked server."""
-        if self.video is None or self.trimming:
+        if self.video is None:
             return
         self._in, self._out = trim_frames(trim, self.rate, self.frames)
         self.trim_changed.emit()
+        if self.trimming:
+            return   # the part being chosen stays; Cancel goes back to this one
         if not self._in <= self.target <= self._out:
             self.seek(self._in)
 
