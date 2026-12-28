@@ -973,15 +973,19 @@ class VideoView(SphereView):
         if not self._skipping_said:
             self._skipping_said = True
             self.notice.emit("This clip decodes slower than it plays here, so frames are skipped to keep up with the sound")
-        self._stop_decoding()
+        self._drop_decoder()
         self._restarted = time.monotonic()
         self._timing = True
         self._decoder = playback.Decoder(self.video.clip, self.video.size, target, self._method)
 
-    def _stop_decoding(self) -> None:
+    def _drop_decoder(self) -> None:
         if self._decoder is not None:
             self._decoder.close()
             self._decoder = None
+
+    def _stop_decoding(self) -> None:
+        """The picture and the sound both."""
+        self._drop_decoder()
         if self._speaker is not None:
             self._speaker.close()
             self._speaker = None

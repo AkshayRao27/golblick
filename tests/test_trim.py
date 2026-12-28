@@ -5,6 +5,7 @@ temporary XDG data directory here.
 """
 
 import argparse
+import queue
 import shutil
 import subprocess
 import types
@@ -207,17 +208,30 @@ def test_a_trimmed_stitch_holds_exactly_the_frames_kept(tmp_path):
 
 
 class _Decoder:
-    """Hands over frames from ``start`` to the clip's end, as playback.Decoder does, without ffmpeg."""
+    """Hands over frames from ``start`` to the clip's end, as playback.Decoder does, without ffmpeg.
+
+    ``breaks`` is a frame it can't get past, with an error, and ``ends`` one it stops at
+    without; while ``slow``, nothing is ready.
+    """
 
     made: list = []
+    breaks: int | None = None
+    ends: int | None = None
+    slow = False
 
     def __init__(self, clip, size, start=0, method=None):
-        self.clip, self.next_index = clip, start
+        self.clip, self.next_index, self.over = clip, start, False
         self.error, self.fell_back, self.method, self.closed = None, False, method, False
         _Decoder.made.append(self)
 
     def next(self, timeout=None):
-        if self.next_index >= self.clip.frames:
+        if self.over or self.slow:
+            raise queue.Empty
+        if self.breaks is not None and self.next_index >= self.breaks:
+            self.error, self.over = "Invalid data found", True
+            return None
+        if self.next_index >= (self.ends or self.clip.frames):
+            self.over = True
             return None
         frame = types.SimpleNamespace(index=self.next_index)
         self.next_index += 1
@@ -245,14 +259,17 @@ def player(monkeypatch):
         value=lambda key, default=None: settings.get(key, default), setValue=settings.__setitem__))
     monkeypatch.setattr(playback, "Decoder", _Decoder)
     monkeypatch.setattr(playback, "keyframe_spacing", lambda clip: None)
-    _Decoder.made = []
+    monkeypatch.setattr(_Decoder, "made", [])
+    monkeypatch.setattr(_Decoder, "breaks", None)
+    monkeypatch.setattr(_Decoder, "ends", None)
+    monkeypatch.setattr(_Decoder, "slow", False)
 
-    def make(trim=None):
+    def make(trim=None, audio=False, frames=50):
         view = viewer.VideoView()
         view._least_hold = lambda: 0.0
         clock = types.SimpleNamespace(now=0.0)
         view._now = lambda: clock.now if view.playing and not view._waiting else None
-        clip = types.SimpleNamespace(frames=50, rate=Fraction(10), audio=False, colour_range="pc",
+        clip = types.SimpleNamespace(frames=frames, rate=Fraction(10), audio=audio, colour_range="pc",
                                      colour_space="bt709", codec="h264")
         view.show_video(types.SimpleNamespace(clip=clip, size=64, scene=None, turns=None), trim)
         return view, clock
@@ -283,6 +300,46 @@ def test_a_trimmed_clip_plays_from_its_start_and_stops_at_its_end(player):
 
     view.play()   # at the end: it starts again from the start of the part kept
     assert view.target == 10
+
+
+def _run(view, clock, ticks):
+    for _ in range(ticks):
+        view._advance()
+        if view.playing:
+            clock.now += 0.1
+
+
+def test_skipping_frames_to_keep_up_leaves_the_sound_playing(player, monkeypatch):
+    from golblick import viewer
+
+    class Speaker:
+        made: list = []
+        starting = False
+
+        def __init__(self, clip, start, volume):
+            self.begun = self.closed = False
+            self.made.append(self)
+
+        def begin(self):
+            self.begun = True
+
+        def close(self):
+            self.closed = True
+
+        def feed(self):
+            pass
+
+    monkeypatch.setattr(viewer, "_Speaker", Speaker)
+    view, clock = player(audio=True, frames=100)
+    _run(view, clock, 5)
+    _Decoder.slow = True
+    _run(view, clock, 12)
+    assert len(_Decoder.made) == 2   # it started again further on
+    _Decoder.slow = False
+    _run(view, clock, 20)
+
+    assert view.playing and view.target > 20
+    assert [s.closed for s in Speaker.made] == [False] and view._speaker is Speaker.made[0]
 
 
 def test_seeking_a_trimmed_clip_stays_inside_it(player):
