@@ -151,6 +151,27 @@ final class VideoRender extends TimedJob {
 	public function forgetFailures(): void {
 		$this->appConfig->deleteKey(Application::APP_ID, 'video_failed');
 		$this->appConfig->deleteKey(Application::APP_ID, 'video_cpu');
+		$this->appConfig->deleteKey(Application::APP_ID, 'video_kept');
+	}
+
+	/** How long to wait before saving a copy next to its clip again after it couldn't be, in seconds. */
+	private const KEEP = 3600;
+
+	/** @return array<int, int> clips' file ids => until when their copies stay in the app's data, for one that couldn't be saved */
+	private function kept(): array {
+		$kept = json_decode($this->appConfig->getValueString(Application::APP_ID, 'video_kept', '[]'), true);
+
+		return \is_array($kept) ? array_filter($kept, static fn ($until): bool => \is_int($until) && $until > time()) : [];
+	}
+
+	/**
+	 * $fileId's copy couldn't be saved next to it, say because the folder is
+	 * read-only: leave it for a while, or every run would try it again, cut
+	 * and all, and never get to the next one.
+	 */
+	private function keep(int $fileId, string $why): void {
+		$this->appConfig->setValueString(Application::APP_ID, 'video_kept', json_encode([$fileId => time() + self::KEEP] + $this->kept()));
+		$this->logger->warning("golblick: $why", ['app' => 'golblick']);
 	}
 
 	/** @return array<string, true> entries the GPU worker failed on, which are stitched on the CPU instead */
@@ -324,7 +345,7 @@ final class VideoRender extends TimedJob {
 		try {
 			$this->renderer->publish($file, $name, $user);
 		} catch (FormatError $e) {
-			$this->logger->warning("golblick: kept $name in app data: " . $e->getMessage(), ['app' => 'golblick']);
+			$this->keep($fileId, "kept $name in app data: " . $e->getMessage());
 			return;
 		}
 		// Stitched from the part kept, which has changed since.
@@ -343,13 +364,14 @@ final class VideoRender extends TimedJob {
 		}
 		$width = $this->settings->videoWidth();
 		$root = $this->store->root();
+		$kept = $this->kept();
 		foreach (glob(($root ?? '/nonexistent') . "/*-$width" . VideoStore::VERSION . '.mp4') ?: [] as $path) {
 			$name = basename($path, '.mp4');
 			if (str_ends_with($name, '.part') || !preg_match('/^(\d+)-/', $name, $m)) {
 				continue;
 			}
 			// A trimmed clip's full copy, kept in here next to its cut one.
-			if ($this->store->isBeside($name)) {
+			if ($this->store->isBeside($name) || isset($kept[(int)$m[1]])) {
 				continue;
 			}
 			$file = $this->open((int)$m[1]);
@@ -450,11 +472,11 @@ final class VideoRender extends TimedJob {
 	 */
 	private function cutOne(): bool {
 		$queue = $this->cutQueue();
-		if ($queue === []) {
+		$fileId = array_values(array_diff($queue, array_keys($this->kept())))[0] ?? null;
+		if ($fileId === null) {
 			return false;
 		}
-		$fileId = array_shift($queue);
-		$this->appConfig->setValueString(Application::APP_ID, 'video_cut', json_encode($queue));
+		$this->appConfig->setValueString(Application::APP_ID, 'video_cut', json_encode(array_values(array_diff($queue, [$fileId]))));
 		$file = $this->settings->flag('video_beside') ? $this->open($fileId, $user) : null;
 		$root = $this->store->root();
 		if ($file === null || $root === null) {
@@ -470,7 +492,8 @@ final class VideoRender extends TimedJob {
 			try {
 				$this->renderer->publish($file, $name, $user);
 			} catch (FormatError $e) {
-				$this->logger->warning("golblick: kept $name in app data: " . $e->getMessage(), ['app' => 'golblick']);
+				$this->queueCut($fileId);
+				$this->keep($fileId, "kept $name in app data: " . $e->getMessage());
 				return false;
 			}
 		}
@@ -571,12 +594,15 @@ final class VideoRender extends TimedJob {
 					$this->dropFull($file, $name);
 				}
 			} catch (FormatError $e) {
-				$status = ['state' => 'failed', 'detail' => $e->getMessage()];
+				$status = ['state' => 'unsaved', 'detail' => $e->getMessage()];
 			}
 		}
 		if ($status['state'] !== 'done' || $file === null) {
 			$this->renderer->abandon($work);
-			$this->logger->warning("golblick: could not cut the copy of $name to its trim: " . ($status['detail'] ?: 'the clip could not be opened'), ['app' => 'golblick']);
+			if ($status['state'] === 'unsaved') {
+				$this->queueCut($current['fileid']);
+			}
+			$this->keep($current['fileid'], "could not cut the copy of $name to its trim: " . ($status['detail'] ?: 'the clip could not be opened'));
 		}
 		$this->appConfig->deleteKey(Application::APP_ID, 'video_current');
 

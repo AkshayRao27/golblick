@@ -97,3 +97,32 @@ $waiting = [$nc->store->cutOf($clip), $nc->store->cutOf(VideoStore::beside($clip
 $nc->renderer->publish($clip, $new);
 return [...$waiting, $nc->store->cutOf(VideoStore::beside($clip))];
 """) == [None, {"start": 1.0, "end": 2.0}, None]
+def test_a_copy_that_cant_be_saved_doesnt_hold_up_the_others(app):
+    assert app("""
+$stuck = $nc->clip('VID_20260101_120000_00_001.insv', 'first');
+$other = $nc->clip('VID_20260101_120000_00_002.insv', 'second');
+Node::$broken = ['VID_20260101_120000_00_001.360.mp4'];
+$nc->cron();
+$nc->cron();
+$nc->cron();
+return [$nc->beside($stuck), $nc->beside($other), count(array_filter($nc->log->calls, fn ($call) => $call[0] === 'warning'))];
+""") == [None, "second", 1]
+
+
+def test_a_cut_that_cant_be_saved_is_tried_again_later_not_every_run(app):
+    assert app("""
+$clip = $nc->clip('VID_20260101_120000_00_001.insv', 'whole');
+$nc->views->setTrim($clip, 1.0, 2.0);
+$nc->job->queueCut($clip->getId());
+Node::$broken = ['VID_20260101_120000_00_001.360.mp4'];
+$busy = 0;
+for ($i = 0; $i < 6; ++$i) {
+    $nc->cron();
+    $busy += $nc->current() === null ? 0 : 1;
+}
+Node::$broken = [];
+$nc->config->values['video_kept'] = json_encode([$clip->getId() => time() - 1]);
+$nc->cron();
+$nc->cron();
+return [$busy, $nc->beside($clip)];
+""") == [1, "cut"]
