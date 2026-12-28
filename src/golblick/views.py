@@ -6,12 +6,18 @@ Nothing is written next to the file itself.  Standard library only, so the CLI
 can read a trim without the desktop extra.
 """
 
+import contextlib
 import json
 import math
 import os
 import threading
 import time
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:   # Windows: only one golblick at a time is safe there
+    fcntl = None
 
 _VIEW = ("longitude", "latitude", "fov")
 
@@ -43,28 +49,43 @@ def _record(path: str | Path) -> dict:
 _WRITING = threading.Lock()
 
 
-def _update(path: str | Path, change) -> None:
-    """Apply ``change`` to ``path``'s record and write the file; a record left empty is dropped."""
-    with _WRITING:   # golblick.nextcloud writes from a thread of the player's own
-        _write(path, change)
+@contextlib.contextmanager
+def _alone():
+    """One writer at a time: golblick.nextcloud writes from a thread of the player's own, and two players can be open."""
+    folder = views_path().parent
+    folder.mkdir(parents=True, exist_ok=True)
+    with _WRITING, open(folder / "views.lock", "w", encoding="utf-8") as lock:
+        if fcntl is not None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
-def _write(path: str | Path, change) -> None:
+def _update(path: str | Path, change) -> bool:
+    """Apply ``change`` to ``path``'s record and write the file; a record left empty is dropped.
+
+    A ``change`` that returns False leaves the file as it is: whether it was written.
+    """
+    with _alone():
+        return _write(path, change)
+
+
+def _write(path: str | Path, change) -> bool:
     records = _records()
     key = view_key(path)
     record = records.get(key)
     record = dict(record) if isinstance(record, dict) else {}
-    change(record)
+    if change(record) is False:
+        return False
     # Times alone say nothing, unless the file is on a linked server, where a clear still has to go.
     if set(record) - {"at", "synced"}:
         records[key] = record
     else:
         records.pop(key, None)
     target = views_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_suffix(".part")
     partial.write_text(json.dumps(records, indent=1, sort_keys=True), encoding="utf-8")
     partial.replace(target)
+    return True
 
 
 def load_view(path: str | Path) -> dict | None:

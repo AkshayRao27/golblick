@@ -108,6 +108,18 @@ def test_the_store_notes_when_each_part_changed_and_keeps_a_view_without_a_field
     assert views.sync_state(clip)["nextcloud"]["file"] == 42
     views.remember_file(clip, "https://cloud.example", None)
     assert views.views_path().read_text(encoding="utf-8").strip() == "{}"
+def test_two_golblicks_writing_at_once_lose_nothing(data):
+    script = textwrap.dedent("""
+        import sys
+        from golblick import views
+        for clip in sys.argv[1:]:
+            views.save_trim(clip, (1.0, 2.0))
+        """)
+    clips = [_clip(data, f"VID_20260101_120000_00_{n:03}.insv") for n in range(120)]
+    runs = [subprocess.Popen([sys.executable, "-c", script, *map(str, clips[n::3])], stderr=subprocess.PIPE, text=True)
+            for n in range(3)]
+    assert [run.communicate(timeout=60)[1] for run in runs] == ["", "", ""]
+    assert [clip.name for clip in clips if views.load_trim(clip) is None] == []
 
 
 # -- Keeping the two sides the same ----------------------------------------------------
