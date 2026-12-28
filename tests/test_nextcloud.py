@@ -506,6 +506,23 @@ def test_linking_outlasts_a_poll_that_fails(http_server, monkeypatch):
     assert failed and kept == ["alex"]
 
 
+def test_linking_as_another_user_leaves_only_the_new_password_in_the_keyring(http_server, monkeypatch):
+    # As the Secret Service keeps them: an item is replaced only by one with all the same attributes.
+    items = [({**nextcloud._keyring_attributes(http_server), "user": "sam"}, "old-pw")]
+
+    def matching(attributes):
+        return [item for item in items if attributes.items() <= item[0].items()]
+
+    monkeypatch.setattr(keyring, "ready", lambda: None)
+    monkeypatch.setattr(keyring, "lookup", lambda attributes, prompt=False: next(
+        ((secret, dict(kept)) for kept, secret in matching(attributes)), None))
+    monkeypatch.setattr(keyring, "store", lambda label, attributes, secret: items.append((dict(attributes), secret)))
+    monkeypatch.setattr(keyring, "delete", lambda attributes: [items.remove(item) for item in matching(attributes)])
+
+    assert nextcloud.link(http_server, lambda page: None, every=0.01) == "alex"
+    assert nextcloud.connect(http_server).headers["Authorization"] == _basic("alex", "app-pw")
+
+
 def test_an_answer_cut_short_is_said_as_the_server_being_unreachable():
     with socket.create_server(("127.0.0.1", 0)) as listener:
         def answer():

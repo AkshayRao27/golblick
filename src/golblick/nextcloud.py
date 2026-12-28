@@ -287,6 +287,9 @@ def link(server: str, show: Callable[[str], object], cancelled: Callable[[], boo
             # The password this one replaces in the keyring would otherwise stay valid, unseen, on the server.
             if previous is not None and previous[0] != got["appPassword"]:
                 _revoke(Server(server, previous[1].get("user", ""), previous[0]))
+            # Kept under another user's name it isn't replaced, and could be the one found from now on.
+            if previous is not None and previous[1].get("user") not in (None, got["loginName"]):
+                keyring.delete({**attributes, "user": previous[1]["user"]})
             return got["loginName"]
         time.sleep(every)
     raise NextcloudError("the login wasn't approved in time")
