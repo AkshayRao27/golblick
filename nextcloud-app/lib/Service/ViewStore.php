@@ -60,9 +60,13 @@ final class ViewStore {
 		$default = $stored['default'] ?? null;
 		if (!\is_array($default) || ($default['etag'] ?? null) !== $subject->getEtag()
 			|| ($default['rule'] ?? null) !== self::FORWARD_RULE) {
-			$default = ['etag' => $subject->getEtag(), 'rule' => self::FORWARD_RULE,
-				'longitude' => $this->clipForward($subject)];
-			$this->write($subject, ['default' => $default] + $stored);
+			$longitude = $this->clipForward($subject);
+			if ($longitude === null) {
+				return ['longitude' => 0.0, 'latitude' => 0.0, 'fov' => null, 'chosen' => false];
+			}
+			$default = ['etag' => $subject->getEtag(), 'rule' => self::FORWARD_RULE, 'longitude' => $longitude];
+			// Read afresh: the clip can take seconds to read, and a view or trim may have been set meanwhile.
+			$this->write($subject, ['default' => $default] + $this->read($subject));
 		}
 
 		return ['longitude' => (float)$default['longitude'], 'latitude' => 0.0, 'fov' => null, 'chosen' => false];
@@ -149,16 +153,17 @@ final class ViewStore {
 	 * Where the clip's forward direction sits in its stitched copy: the copy
 	 * is levelled from gravity at the start of the clip (VideoRenderer), and
 	 * Studio's exports are centred on LensProfile::PHOTO_FORWARD. 0 when the
-	 * clip carries no reading to work it out from.
+	 * clip carries no reading to work it out from; null when it couldn't be
+	 * opened, which says nothing about it.
 	 */
 	/** Bumped when clipForward() changes, so stored defaults are worked out again. 3: an X5's tracks paired by field 80; 4: the OneR's and X3's mounting turns. */
 	private const FORWARD_RULE = 4;
 
-	private function clipForward(File $clip): float {
+	private function clipForward(File $clip): ?float {
 		try {
 			$handle = $clip->fopen('r');
 			if ($handle === false) {
-				return 0.0;
+				return null;
 			}
 			try {
 				$trailer = Trailer::read($handle, [Trailer::METADATA, Trailer::IMU, Trailer::FRAMES, Trailer::CUT]);

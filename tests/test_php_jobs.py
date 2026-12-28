@@ -176,3 +176,20 @@ $folder->files[$name] = new class {
 };
 return [$nc->motion->track($clip), $folder->files[$name]->getContent()];
 """) == [None, "{}"]
+def test_a_view_set_while_a_clips_default_is_worked_out_is_kept(app):
+    assert app("""
+$clip = $nc->clip('VID_20260101_120000_00_001.insv');
+Node::$onOpen = static fn () => $nc->views->set($clip, 30.0, 0.0, null);
+$nc->views->get($clip, true);
+Node::$onOpen = null;
+return $nc->views->get($clip, true)['longitude'];
+""") == 30
+
+
+def test_a_default_view_isnt_kept_when_the_clip_couldnt_be_opened(app):
+    assert app("""
+$clip = $nc->clip('VID_20260101_120000_00_001.insv');
+Node::$broken = [$clip->getName()];
+$nc->views->get($clip, true);
+return $nc->config->folders['views']->files;
+""") == []
