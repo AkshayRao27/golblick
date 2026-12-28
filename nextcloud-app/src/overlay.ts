@@ -990,6 +990,8 @@ function videoControls(video: HTMLVideoElement, redraw: () => void, trimming: Tr
   let kept = trimming.trim;
   let choosing = false;
   let draft: [number, number] = [0, 0];
+  let opened: [number, number] = [0, 0]; // the draft trimming started from
+  let clearing = false; // "Play entire video" on a cut copy, which has none of the rest to show
   /** The trim as frames, the first and the last kept, both included: golblick.views.trim_frames. */
   const keptFrames = (): [number, number] => {
     const n = frames();
@@ -1020,9 +1022,10 @@ function videoControls(video: HTMLVideoElement, redraw: () => void, trimming: Tr
     at.textContent = tenths(frame * period());
     const [from, to] = selection();
     const n = frames();
-    whole.disabled = from === 0 && to === n - 1;
+    whole.disabled = trimming.cut ? clearing || kept === null : from === 0 && to === n - 1;
     whole.style.opacity = whole.disabled ? '.4' : '1';
-    keeps.textContent = `Keeps ${tenths((to + 1 - from) * period())} of ${tenths(n * period())}`;
+    keeps.textContent = clearing ? 'Keeps the entire video'
+      : `Keeps ${tenths((to + 1 - from) * period())} of ${tenths(n * period())}`;
     track.draw(n, selection(), frame);
   };
 
@@ -1058,8 +1061,9 @@ function videoControls(video: HTMLVideoElement, redraw: () => void, trimming: Tr
   // A trimmed clip opens at its start.
   video.addEventListener('loadedmetadata', () => { if (kept) seekTo(keptFrames()[0]); }, { once: true });
 
-  const choose = (first: number, last: number) => {
+  const choose = (first: number, last: number, entire = false) => {
     const n = frames();
+    clearing = entire && trimming.cut;
     first = Math.max(0, Math.min(n - 1, first));
     draft = [first, Math.max(first, Math.min(n - 1, last))];
     update();
@@ -1087,7 +1091,8 @@ function videoControls(video: HTMLVideoElement, redraw: () => void, trimming: Tr
     if (choosing || trimming.save === null) return;
     video.pause();
     choosing = true;
-    draft = keptFrames();
+    draft = opened = keptFrames();
+    clearing = false;
     show(true);
     update();
     trimming.say('Drag the handles to choose the part of the video you want to keep, or press I at its first frame and O at its last · Enter saves your selection · Esc cancels the trimming process', 8);
@@ -1096,10 +1101,14 @@ function videoControls(video: HTMLVideoElement, redraw: () => void, trimming: Tr
     if (!choosing) return;
     choosing = false;
     show(false);
-    if (keep && trimming.save) {
+    if (keep && !clearing && draft[0] === opened[0] && draft[1] === opened[1]) {
+      trimming.say('The trim hasn\'t changed.');
+    } else if (keep && trimming.save) {
       const n = frames();
       const [first, last] = draft;
-      const trim = first > 0 || last < n - 1 ? { start: first * period(), end: (last + 1) * period() } : null;
+      // All of a cut copy is still only a part of the clip.
+      const all = trimming.cut ? clearing : first === 0 && last === n - 1;
+      const trim = all ? null : { start: first * period(), end: (last + 1) * period() };
       kept = trim;
       trimming.save(trim).then(() => {
         if (trim === null && trimming.cut) trimming.say('Trim cleared: the whole video will play once its stitched copy has been made again.', 5);
@@ -1129,7 +1138,7 @@ function videoControls(video: HTMLVideoElement, redraw: () => void, trimming: Tr
   seek.addEventListener('input', () => seekTo(Number(seek.value)));
   startHere.addEventListener('click', setIn);
   endHere.addEventListener('click', setOut);
-  whole.addEventListener('click', () => choose(0, frames() - 1));
+  whole.addEventListener('click', () => choose(0, frames() - 1, true));
   cancel.addEventListener('click', () => finish(false));
   done.addEventListener('click', () => finish(true));
   track.onMove = (handle, frame) => {

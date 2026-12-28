@@ -16,6 +16,7 @@ The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHu
 - An opening view or trim set while golblick was still working out where the clip faces could be lost.
 - A clip that couldn't be stitched could leave tens of MB of work files in the app's data.
 - The thumbnails of the stitched copies were deleted, to be made again, every time the app was enabled or `occ maintenance:repair` ran, which on Nextcloud AIO is every update. That happens once now.
+- Opening **Trim** on a clip whose copy had been cut to its trim, and saving without changing anything, cleared the trim. It now sends nothing. To clear the trim there, choose **Play entire video** and save.
 
 ## 2026.12.2 - 2026-12-23
 
