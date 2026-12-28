@@ -411,6 +411,7 @@ final class VideoRender extends TimedJob {
 			try {
 				$started = $this->renderer->start($file, !isset($cpu[$name]), $this->partToStitch($file));
 			} catch (\Throwable $e) {
+				$this->renderer->discard($name);
 				$this->fail($name, self::reason($e), $e);
 				continue;   // nothing was started; try the next one
 			}

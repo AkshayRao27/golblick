@@ -395,6 +395,13 @@ final class VideoRenderer {
 		$this->store->dropOthers($fileId, $name);
 	}
 
+	/** Remove what a start() that threw left behind: tables of tens of MB, and the part it meant to stitch. */
+	public function discard(string $name): void {
+		$this->stitch->abandon($name);
+		$this->abandon($name);
+		$this->store->markRange($name, null);
+	}
+
 	/** Work files of a cut have this name: $name.cutting.part.mp4, .pid, .status, and so on. */
 	public static function cutName(string $name): string {
 		return "$name.cutting";

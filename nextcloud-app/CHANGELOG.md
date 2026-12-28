@@ -14,6 +14,7 @@ The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHu
 - A cut to a trim that a server restart interrupted is started again, and a trim changed while **Save each stitched copy next to its clip** was off is cut once it's back on. Both used to leave the copy as it was.
 - A clip whose storage was offline when it was first played stayed unsteadied after the storage was back, and a clip whose steadying data had been lost from the app's data couldn't be stitched. Both are now worked out again.
 - An opening view or trim set while golblick was still working out where the clip faces could be lost.
+- A clip that couldn't be stitched could leave tens of MB of work files in the app's data.
 
 ## 2026.12.2 - 2026-12-23
 

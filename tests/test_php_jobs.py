@@ -193,3 +193,13 @@ Node::$broken = [$clip->getName()];
 $nc->views->get($clip, true);
 return $nc->config->folders['views']->files;
 """) == []
+def test_a_stitch_that_cant_start_leaves_no_work_files(app):
+    assert app("""
+$clip = $nc->clip('VID_20260101_120000_00_001.insv');
+$name = $nc->store->nameOf($clip);
+mkdir("$nc->videos/$name.tables");
+file_put_contents("$nc->videos/$name.tables/x0.pgm", 'table');
+$nc->store->markRange($name, ['start' => 1.0, 'end' => 2.0]);
+$nc->cron();
+return [array_keys($nc->job->failed()) === [$name], glob("$nc->videos/*")];
+""") == [True, []]
