@@ -251,3 +251,21 @@ test('a clip can\'t be trimmed before it has loaded', async () => {
   assert.deepEqual(requests, []);
   assert.match(later, /Keeps 0:02\.0 of 0:10\.0/);
 });
+
+test('a trim that couldn\'t be saved isn\'t played', async () => {
+  const [said, again] = await inPage(async () => {
+    await show();
+    video.arrive();
+    window.trimStatus = 500;
+    button('Trim').click();
+    video.currentTime = frame(30);
+    press('i');
+    press('Enter');
+    await settle();
+    const text = screen_();
+    button('Trim').click();
+    return [text, screen_()];
+  });
+  assert.match(said, /Couldn't save the trim: disk full/);
+  assert.match(again, /Keeps 0:10\.0 of 0:10\.0/);
+});

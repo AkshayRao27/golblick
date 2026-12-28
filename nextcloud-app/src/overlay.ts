@@ -1102,6 +1102,12 @@ function videoControls(video: HTMLVideoElement, redraw: () => void, trimming: Tr
     update();
     trimming.say('Drag the handles to choose the part of the video you want to keep, or press I at its first frame and O at its last · Enter saves your selection · Esc cancels the trimming process', 8);
   };
+  const backInside = () => {
+    const [first, last] = keptFrames();
+    const frame = current();
+    if (frame < first || frame > last) seekTo(Math.max(first, Math.min(last, frame)));
+    update();
+  };
   const finish = (keep: boolean) => {
     if (!choosing) return;
     choosing = false;
@@ -1114,6 +1120,7 @@ function videoControls(video: HTMLVideoElement, redraw: () => void, trimming: Tr
       // All of a cut copy is still only a part of the clip.
       const all = trimming.cut ? clearing : first === 0 && last === n - 1;
       const trim = all ? null : { start: first * period(), end: (last + 1) * period() };
+      const before = kept;
       kept = trim;
       trimming.save(trim).then(() => {
         if (trim === null && trimming.cut) trimming.say('Trim cleared: the whole video will play once its stitched copy has been made again.', 5);
@@ -1121,12 +1128,15 @@ function videoControls(video: HTMLVideoElement, redraw: () => void, trimming: Tr
         else {
           trimming.say(`Trim data saved: the video will now play from ${tenths(trim.start)} to ${tenths(trim.end)} of ${tenths(n * period())}. The video file itself has not been modified.`, 5);
         }
-      }).catch((e: Error) => trimming.say(`Couldn't save the trim: ${e.message}`, 8));
+      }).catch((e: Error) => {
+        trimming.say(`Couldn't save the trim: ${e.message}`, 8);
+        if (kept !== trim) return; // another has been saved since
+        kept = before;
+        if (choosing) update();
+        else backInside();
+      });
     }
-    const [first, last] = keptFrames();
-    const frame = current();
-    if (frame < first || frame > last) seekTo(Math.max(first, Math.min(last, frame)));
-    update();
+    backInside();
   };
 
   play.addEventListener('click', toggle);
