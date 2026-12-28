@@ -20,6 +20,7 @@ The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHu
 - Choosing **Trim** before the video had loaded offered a single frame to keep, and saving that cleared the clip's trim or cut it to one frame. Now it says that the video has to load first.
 - A trim that couldn't be saved was still used by the open player until the page was reloaded. The player now goes back to the trim that's saved.
 - A video that broke off while playing, because the connection was lost for example, showed nothing or "Buffering…" for good. It now says that it can't be played any further.
+- Pausing a video just as it opened, before it had started, made it play anyway, muted.
 
 ## 2026.12.2 - 2026-12-23
 

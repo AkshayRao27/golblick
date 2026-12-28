@@ -288,3 +288,32 @@ test('a video that breaks off while playing says so, and not that it is bufferin
   assert.match(text[1], /could not be played any further/);
   assert.doesNotMatch(text[1], /Buffering/);
 });
+
+test('pausing before the video has started leaves it paused, with its sound', async () => {
+  const pausing = await inPage(async () => {
+    await show();
+    let refuse;
+    video.starts = () => new Promise((_, reject) => { refuse = reject; });
+    video.arrive();
+    press(' ');
+    refuse(new DOMException('The play() request was interrupted by a call to pause().', 'AbortError'));
+    await settle();
+    return { paused: video.paused, muted: video.muted };
+  });
+  assert.deepEqual(pausing, { paused: true, muted: false });
+});
+
+test('a browser that won\'t start a video with sound gets it muted', async () => {
+  const state = await inPage(async () => {
+    await show();
+    video.starts = () => {
+      if (video.muted) return Promise.resolve();
+      video.state.paused = true;
+      return Promise.reject(new DOMException('play() failed because the user didn\'t interact.', 'NotAllowedError'));
+    };
+    video.arrive();
+    await settle();
+    return { paused: video.paused, muted: video.muted };
+  });
+  assert.deepEqual(state, { paused: false, muted: true });
+});

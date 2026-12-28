@@ -381,8 +381,9 @@ export async function openSphere(fileId: number, etag: string, name = '', isVide
       wake = autoHide(overlay, player, [navigation, bar, close].filter((part): part is HTMLElement => part !== null));
       // The click that opened this counts as permission to play with sound in
       // most browsers; where it doesn't, start muted and let the button unmute.
-      player.play().catch(() => {
-        if (!player) return;
+      player.play().catch((e: unknown) => {
+        // Anything else, such as a pause before it had started, isn't about the sound.
+        if (!player || !(e instanceof DOMException && e.name === 'NotAllowedError')) return;
         player.muted = true;
         return player.play();
       }).catch(() => {});
