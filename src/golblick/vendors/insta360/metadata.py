@@ -15,6 +15,8 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass
 
+from ...errors import FormatError
+
 WIRE_VARINT = 0
 WIRE_F64 = 1
 WIRE_LEN = 2
@@ -58,7 +60,7 @@ CALIBRATION_FIELDS = (
 )
 
 
-class ProtobufError(Exception):
+class ProtobufError(FormatError):
     """The blob is not decodable as protobuf wire format."""
 
 

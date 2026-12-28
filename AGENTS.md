@@ -34,7 +34,7 @@ uv sync --group dev && uv run pytest -q                    # without numpy
 uv sync --group dev --extra render && uv run pytest -q     # with the render extra
 uv run ruff check src tests                                # lint
 uv run golblick --help
-find nextcloud-app/lib -name '*.php' -exec php -l {} \;     # the PHP has no test suite; lint it
+find nextcloud-app/lib -name '*.php' -exec php -l {} \;     # pytest runs some of the PHP (tests/php_app.py); lint the rest
 (cd nextcloud-app && npm ci && npm run typecheck && npm run build)   # the sphere viewer; commit js/
 ```
 

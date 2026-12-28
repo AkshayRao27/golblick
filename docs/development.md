@@ -11,7 +11,7 @@ uv run ruff check src tests                                # lint
 
 Run it both ways. The library and CLI promise to run with no dependencies, and that promise is only real if the suite also passes without numpy installed. With numpy present, a test that should have been skipped looks the same as one that passed.
 
-ruff is configured in `pyproject.toml` with a small rule set; it doesn't format code, so match the surrounding style. The Nextcloud app has no test suite: lint its PHP with `find nextcloud-app/lib -name '*.php' -exec php -l {} \;`, and type-check and build its scripts with `npm ci && npm run typecheck && npm run build` in `nextcloud-app/`.
+ruff is configured in `pyproject.toml` with a small rule set; it doesn't format code, so match the surrounding style. The tests also run some of the Nextcloud app's PHP, against the library and against a stand-in for Nextcloud, where `php` is installed; without it they skip. Lint the rest with `find nextcloud-app/lib -name '*.php' -exec php -l {} \;`, and type-check and build its scripts with `npm ci && npm run typecheck && npm run build` in `nextcloud-app/`.
 
 ## Layout
 

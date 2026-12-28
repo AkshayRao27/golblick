@@ -57,20 +57,13 @@ final class Protobuf {
 					$value = self::varint($buffer, $pos);
 					break;
 				case 1:
-					$value = substr($buffer, $pos, 8);
-					$pos += 8;
+					$value = self::take($buffer, $pos, 8);
 					break;
 				case 5:
-					$value = substr($buffer, $pos, 4);
-					$pos += 4;
+					$value = self::take($buffer, $pos, 4);
 					break;
 				case 2:
-					$size = self::varint($buffer, $pos);
-					if ($pos + $size > $length) {
-						throw new FormatError('length-delimited field runs past the buffer');
-					}
-					$value = substr($buffer, $pos, $size);
-					$pos += $size;
+					$value = self::take($buffer, $pos, self::varint($buffer, $pos));
 					break;
 				default:
 					throw new FormatError("unsupported wire type {$wire}");
@@ -161,6 +154,17 @@ final class Protobuf {
 		}
 
 		return null;
+	}
+
+	/** The next $size bytes. A length past PHP's integers comes out of varint() negative. */
+	private static function take(string $buffer, int &$pos, int $size): string {
+		if ($size < 0 || $size > \strlen($buffer) - $pos) {
+			throw new FormatError('a field runs past the buffer');
+		}
+		$value = substr($buffer, $pos, $size);
+		$pos += $size;
+
+		return $value;
 	}
 
 	private static function varint(string $buffer, int &$pos): int {
