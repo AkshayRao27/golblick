@@ -12,6 +12,7 @@ The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHu
 - A trimmed clip's copy could play from the wrong place, with the wrong steadying, while the clip waited to be stitched again: after changing the video size, after an upgrade that stitches clips again, or after clearing the trim of a clip whose full copy was gone.
 - One stitched copy that couldn't be saved next to its clip, in a read-only folder for example, kept every other copy from being saved, and a trimmed clip there was cut again and again. golblick now moves on to the others and tries that one again after an hour.
 - A cut to a trim that a server restart interrupted is started again, and a trim changed while **Save each stitched copy next to its clip** was off is cut once it's back on. Both used to leave the copy as it was.
+- A clip whose storage was offline when it was first played stayed unsteadied after the storage was back, and a clip whose steadying data had been lost from the app's data couldn't be stitched. Both are now worked out again.
 
 ## 2026.12.2 - 2026-12-23
 

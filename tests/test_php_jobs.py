@@ -153,3 +153,26 @@ $nc->cron();
 $nc->cron();
 return $nc->beside($clip);
 """) == "cut"
+def test_a_clip_that_couldnt_be_opened_for_a_moment_isnt_remembered_as_unsteadyable(app):
+    assert app("""
+$clip = $nc->clip('VID_20260101_120000_00_001.insv');
+Node::$broken = [$clip->getName()];
+$first = $nc->motion->track($clip);
+$cached = array_keys($nc->config->folders['motion']->files ?? []);
+return [$first, $cached];
+""") == [None, []]
+
+
+def test_a_motion_track_whose_bytes_are_gone_is_worked_out_again(app):
+    assert app("""
+$clip = $nc->clip('VID_20260101_120000_00_001.insv');
+$nc->motion->track($clip);
+$folder = $nc->config->folders['motion'];
+$name = array_key_first($folder->files);
+$folder->files[$name] = new class {
+    public function getContent(): string {
+        throw new Exception();
+    }
+};
+return [$nc->motion->track($clip), $folder->files[$name]->getContent()];
+""") == [None, "{}"]

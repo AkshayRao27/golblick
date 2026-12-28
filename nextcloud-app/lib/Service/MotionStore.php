@@ -92,10 +92,17 @@ final class MotionStore {
 			if (\is_array($cached)) {
 				return $cached === [] ? null : $cached;
 			}
-		} catch (NotFoundException $e) {
+		} catch (\Exception $e) {
+			// Not made yet, or its bytes are gone while Nextcloud still lists it: made again below.
 		}
 
-		$track = $this->compute($clip);
+		try {
+			$track = $this->compute($clip);
+		} catch (\RuntimeException $e) {
+			$this->logger->debug('golblick: ' . $e->getMessage());
+
+			return null;
+		}
 		// A refusal is cached too, as an empty object, so it isn't worked out again on every play.
 		$folder->newFile($name, json_encode($track ?? (object)[]));
 
@@ -117,7 +124,7 @@ final class MotionStore {
 			[$fields, $model, $record, $stride, $frames, , $log] = $read;
 			$turns = Stabilise::shutter($record, $stride, Imu::motionAxes($model), Imu::gains($fields, $stride), $frames,
 				Imu::readout($fields, $model, $log, $stride));
-		} catch (FormatError|\InvalidArgumentException $e) {
+		} catch (FormatError|\InvalidArgumentException|\RuntimeException $e) {
 			$this->logger->debug('golblick: rolling shutter left in for ' . $clip->getName() . ': ' . $e->getMessage());
 
 			return null;
@@ -130,7 +137,8 @@ final class MotionStore {
 	private function read(File $clip): ?array {
 		$handle = $clip->fopen('r');
 		if ($handle === false) {
-			return null;
+			// Not an answer about the clip, so nothing to remember: its storage may be back in a minute.
+			throw new \RuntimeException('could not open ' . $clip->getName());
 		}
 		try {
 			$trailer = Trailer::read($handle, [Trailer::METADATA, Trailer::IMU, Trailer::FRAMES, Trailer::CUT]);
