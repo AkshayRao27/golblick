@@ -126,3 +126,30 @@ $nc->cron();
 $nc->cron();
 return [$busy, $nc->beside($clip)];
 """) == [1, "cut"]
+def test_a_cut_that_a_restart_interrupts_is_started_again(app):
+    # The full copy is in the app's data, and the one next to the clip was cut to an earlier trim.
+    assert app("""
+$clip = $nc->clip('VID_20260101_120000_00_001.insv', 'whole', 'cut before');
+$nc->store->markTrimmed($nc->store->nameOf($clip), ['start' => 0.5, 'end' => 2.0]);
+$nc->views->setTrim($clip, 1.0, 2.0);
+$nc->job->queueCut($clip->getId());
+$nc->cron();
+$nc->interrupt($clip);
+$nc->run();    // finds neither the process nor its result, and starts it again
+$nc->cron();
+return $nc->beside($clip);
+""") == "cut"
+
+
+def test_a_trim_changed_while_saving_next_to_clips_is_off_is_cut_once_it_is_on(app):
+    assert app("""
+$clip = $nc->clip('VID_20260101_120000_00_001.insv', null, 'whole');
+$nc->settings->setFlag('video_beside', false);
+$nc->views->setTrim($clip, 1.0, 2.0);
+$nc->job->queueCut($clip->getId());
+$nc->cron();
+$nc->settings->setFlag('video_beside', true);
+$nc->cron();
+$nc->cron();
+return $nc->beside($clip);
+""") == "cut"

@@ -473,11 +473,12 @@ final class VideoRender extends TimedJob {
 	private function cutOne(): bool {
 		$queue = $this->cutQueue();
 		$fileId = array_values(array_diff($queue, array_keys($this->kept())))[0] ?? null;
-		if ($fileId === null) {
+		// With saving next to the clips off they wait, for when it's on again.
+		if ($fileId === null || !$this->settings->flag('video_beside')) {
 			return false;
 		}
 		$this->appConfig->setValueString(Application::APP_ID, 'video_cut', json_encode(array_values(array_diff($queue, [$fileId]))));
-		$file = $this->settings->flag('video_beside') ? $this->open($fileId, $user) : null;
+		$file = $this->open($fileId, $user);
 		$root = $this->store->root();
 		if ($file === null || $root === null) {
 			return false;
@@ -537,12 +538,17 @@ final class VideoRender extends TimedJob {
 			$this->logger->warning('golblick: could not cut ' . $file->getName() . ' to its trim: ' . $e->getMessage(), ['app' => 'golblick']);
 			return false;
 		}
+		$retry = $this->appConfig->getValueString(Application::APP_ID, 'video_retry', '') === VideoRenderer::cutName($name);
+		if ($retry) {
+			$this->appConfig->deleteKey(Application::APP_ID, 'video_retry');
+		}
 		$length = $trim['end'] - $trim['start'];
 		$this->appConfig->setValueString(Application::APP_ID, 'video_current', json_encode([
 			'phase' => 'cut', 'fileid' => $fileId, 'name' => $name, 'trim' => $trim,
 			// As a render, twelve times as long as the video, and at least half an hour.
 			'deadline' => time() + max(1800, (int)(12 * $length)), 'started' => time(),
 			'clip' => $file->getName(), 'duration' => $length,
+			'attempts' => $retry ? 2 : 1,
 		]));
 		$this->note('Cutting the copy of ' . $file->getName() . ' to its trim.');
 
@@ -597,7 +603,11 @@ final class VideoRender extends TimedJob {
 				$status = ['state' => 'unsaved', 'detail' => $e->getMessage()];
 			}
 		}
-		if ($status['state'] !== 'done' || $file === null) {
+		if ($status['state'] === 'lost' && ($current['attempts'] ?? 1) < 2) {
+			$this->renderer->abandon($work);
+			$this->appConfig->setValueString(Application::APP_ID, 'video_retry', $work);
+			$this->queueCut($current['fileid']);
+		} elseif ($status['state'] !== 'done' || $file === null) {
 			$this->renderer->abandon($work);
 			if ($status['state'] === 'unsaved') {
 				$this->queueCut($current['fileid']);
