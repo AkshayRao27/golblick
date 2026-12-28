@@ -309,11 +309,12 @@ def unlink(server: str) -> bool | None:
     """Forget the link to ``server`` and ask the server to revoke its password: whether it did; None if it wasn't linked.
 
     Offline, the password stays listed in Nextcloud's security settings, to revoke there.
+    Raises KeyringError when the keyring stays locked.
     """
-    linked = connect(server, prompt=True)
-    if linked is None:
+    found = keyring.lookup(_keyring_attributes(server), prompt=True)
+    if found is None:
         return None
-    revoked = _revoke(linked)
+    revoked = _revoke(Server(server, found[1].get("user", ""), found[0]))
     keyring.delete(_keyring_attributes(server))
     return revoked
 

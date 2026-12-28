@@ -11,6 +11,7 @@ extra.
 
 from __future__ import annotations
 
+import functools
 import os
 import socket
 import struct
@@ -311,6 +312,8 @@ class _Keyring:
                 result = self._prompt(waiting, 300)
                 if result is not None and result[1]:
                     unlocked += list(result[1])
+            if not unlocked:
+                raise KeyringError("the keyring stayed locked")
         return unlocked
 
     def secret(self, item: str) -> bytes:
@@ -349,18 +352,32 @@ class _Keyring:
             self._prompt(waiting, 300)
 
 
+def _bus_errors(function):
+    """A bus that hangs or closes is a KeyringError too, so no caller takes it for something else."""
+    @functools.wraps(function)
+    def call(*args, **kwargs):
+        try:
+            return function(*args, **kwargs)
+        except OSError as exc:
+            raise KeyringError(f"the keyring didn't answer: {exc}") from exc
+    return call
+
+
+@_bus_errors
 def store(label: str, attributes: dict[str, str], secret: str) -> None:
     """Keep ``secret`` in the keyring under ``attributes``, replacing one kept under the same ones."""
     with _Bus() as bus:
         _Keyring(bus).store(label, attributes, secret.encode())
 
 
+@_bus_errors
 def ready() -> None:
     """Unlock the keyring, asking the user if it's locked, so a password can be stored in it now."""
     with _Bus() as bus:
         _Keyring(bus)._default()
 
 
+@_bus_errors
 def lookup(attributes: dict[str, str], prompt: bool = False) -> tuple[str, dict[str, str]] | None:
     """The secret kept under ``attributes``, with all the attributes it was kept under; or None.
 
@@ -376,6 +393,7 @@ def lookup(attributes: dict[str, str], prompt: bool = False) -> tuple[str, dict[
     return None
 
 
+@_bus_errors
 def delete(attributes: dict[str, str]) -> int:
     """Forget every secret kept under ``attributes``; how many there were."""
     with _Bus() as bus:

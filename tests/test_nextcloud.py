@@ -109,6 +109,8 @@ def test_the_store_notes_when_each_part_changed_and_keeps_a_view_without_a_field
     assert views.sync_state(clip)["nextcloud"]["file"] == 42
     views.remember_file(clip, "https://cloud.example", None)
     assert views.views_path().read_text(encoding="utf-8").strip() == "{}"
+
+
 def test_two_golblicks_writing_at_once_lose_nothing(data):
     script = textwrap.dedent("""
         import sys
@@ -535,6 +537,8 @@ def test_an_answer_cut_short_is_said_as_the_server_being_unreachable():
         server = nextcloud.Server(f"http://127.0.0.1:{listener.getsockname()[1]}", "alex", "app-pw")
         with pytest.raises(nextcloud.NextcloudError, match="couldn't reach"):
             server.info(7)
+
+
 def test_a_redirect_to_another_host_doesnt_take_the_password_along(http_server):
     class Login(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -600,6 +604,55 @@ def test_the_server_is_asked_with_golblicks_password_and_as_an_api_client(http_s
 
 
 # -- The keyring -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("answers", [b"", b"OK 0123\r\n"])
+def test_a_bus_that_hangs_up_is_a_keyring_error_so_the_new_password_is_revoked(answers, tmp_path, monkeypatch):
+    path = tmp_path / "bus"
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(path))
+        listener.listen()
+
+        def serve():
+            connection, _ = listener.accept()
+            connection.recv(4096)
+            connection.sendall(answers)
+            waiting.wait(5)
+            connection.close()
+
+        waiting = threading.Event()
+        real = socket.socket.settimeout
+        monkeypatch.setattr(keyring.socket.socket, "settimeout", lambda self, _: real(self, 0.2))
+        monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path={path}")
+        threading.Thread(target=serve, daemon=True).start()
+        try:
+            with pytest.raises(keyring.KeyringError):
+                keyring.lookup({"application": "golblick"})
+        finally:
+            waiting.set()
+
+
+def test_unlinking_with_a_locked_keyring_doesnt_say_it_wasnt_linked(monkeypatch):
+    class Locked:
+        """A Secret Service whose user dismisses the prompt to unlock it."""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def call(self, destination, path, interface, member, signature="", *args):
+            return {"OpenSession": (("s", ""), "/session"), "SearchItems": ([], ["/item"]),
+                    "Unlock": ([], "/prompt")}.get(member, ())
+
+        def signal(self, *_):
+            return True, ("s", "")
+
+    monkeypatch.setattr(keyring, "_Bus", Locked)
+    assert nextcloud.connect("https://cloud.example") is None   # not asked to unlock: as if not linked
+    with pytest.raises(keyring.KeyringError, match="stayed locked"):
+        nextcloud.unlink("https://cloud.example")
 
 
 def test_d_bus_values_go_out_and_come_back_the_same():
