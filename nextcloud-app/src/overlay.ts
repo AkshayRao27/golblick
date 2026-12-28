@@ -50,7 +50,8 @@ const infoCache = new Map<number, Promise<Info>>();
  *
  * Only an answer is cached, never a failure: a cached failure (during an app
  * upgrade, say) would hide the button and the player for that file until the
- * tab is reloaded.
+ * tab is reloaded. Nor that a clip isn't stitched yet, which the server
+ * changes by itself. Only a clip's answer has `video`.
  */
 export function info(fileId: number): Promise<Info> {
   let pending = infoCache.get(fileId);
@@ -61,6 +62,10 @@ export function info(fileId: number): Promise<Info> {
     };
     pending = fetch(`${sphereUrl(fileId)}/info`, { credentials: 'same-origin' })
       .then((r) => (r.ok ? r.json() as Promise<Info> : failed()))
+      .then((answer) => {
+        if ('video' in answer && answer.video !== true) infoCache.delete(fileId);
+        return answer;
+      })
       .catch(failed);
     infoCache.set(fileId, pending);
   }

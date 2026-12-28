@@ -317,3 +317,15 @@ test('a browser that won\'t start a video with sound gets it muted', async () =>
   });
   assert.deepEqual(state, { paused: false, muted: true });
 });
+
+test('a clip stitched since it was last opened plays without reloading the page', async () => {
+  const [first, played] = await inPage(async () => {
+    await show({ video: false, videoEtag: null });
+    const text = screen_();
+    press('Escape');
+    await show({ video: true, videoEtag: 'v' });
+    return [text, window.video !== undefined];
+  });
+  assert.match(first, /hasn't been stitched yet/);
+  assert.ok(played);
+});
