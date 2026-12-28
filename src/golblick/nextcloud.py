@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import configparser
 import email.utils
+import functools
 import http.client
 import json
 import math
@@ -125,6 +126,29 @@ def place(path: str | Path, folders: list[tuple[Path, Place]] | None = None) -> 
     return None
 
 
+def _keeps_password(old: str, new: str) -> bool:
+    """Whether a redirect from ``old`` to ``new`` stays on the server, or only moves it from http to https."""
+    before, after = urllib.parse.urlsplit(old), urllib.parse.urlsplit(new)
+    ports = {"http": 80, "https": 443}
+    here, there = ((u.scheme, u.port or ports.get(u.scheme)) for u in (before, after))
+    return before.hostname == after.hostname and (here == there or (here, there) == (("http", 80), ("https", 443)))
+
+
+class _Redirects(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect without golblick's password when it leaves the server; urllib would send it along."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        request = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if request is not None and not _keeps_password(req.full_url, newurl):
+            request.remove_header("Authorization")
+        return request
+
+
+@functools.cache
+def _opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(_Redirects)
+
+
 def _request(url: str, method: str = "GET", body: bytes | None = None, headers: dict | None = None,
              timeout: float = 10.0, date: list | None = None) -> tuple[int, bytes]:
     """The server's status and body; ``date``, if given, gets the answer's Date header."""
@@ -132,7 +156,7 @@ def _request(url: str, method: str = "GET", body: bytes | None = None, headers: 
                                      headers={"User-Agent": _AGENT, **(headers or {})})
     try:
         try:
-            answer = urllib.request.urlopen(request, timeout=timeout)
+            answer = _opener().open(request, timeout=timeout)
         except urllib.error.HTTPError as exc:
             answer = exc
         with answer:

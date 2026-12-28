@@ -518,6 +518,41 @@ def test_an_answer_cut_short_is_said_as_the_server_being_unreachable():
         server = nextcloud.Server(f"http://127.0.0.1:{listener.getsockname()[1]}", "alex", "app-pw")
         with pytest.raises(nextcloud.NextcloudError, match="couldn't reach"):
             server.info(7)
+def test_a_redirect_to_another_host_doesnt_take_the_password_along(http_server):
+    class Login(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", self.server.to + self.path)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    seen = []
+
+    class Elsewhere(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            seen.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+    front, other = (ThreadingHTTPServer(("127.0.0.1", 0), kind) for kind in (Login, Elsewhere))
+    for server in (front, other):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        # As a single sign-on proxy in front of Nextcloud answers a request without its own cookie.
+        front.to = f"http://127.0.0.1:{other.server_address[1]}"
+        nextcloud.Server(f"http://127.0.0.1:{front.server_address[1]}", "alex", "app-pw").info(7)
+    finally:
+        front.shutdown()
+        other.shutdown()
+    assert seen == [None]
 
 
 def test_the_servers_clock_is_read_from_its_answers(http_server):
