@@ -335,8 +335,7 @@ final class VideoRenderer {
 
 			return ['state' => 'failed', 'detail' => "ffmpeg exited $code: $log"];
 		}
-		$pid = is_file("$base.pid") ? (int)file_get_contents("$base.pid") : 0;
-		if ($pid > 0 && is_dir("/proc/$pid")) {
+		if ($this->process($name) !== null) {
 			return ['state' => 'running', 'detail' => ''];
 		}
 
@@ -365,12 +364,23 @@ final class VideoRenderer {
 
 	/** Stop a render that is still going, and remove its work files. */
 	public function abandon(string $name): void {
-		$base = $this->store->root() . "/$name";
-		$pid = is_file("$base.pid") ? (int)file_get_contents("$base.pid") : 0;
-		if ($pid > 0 && is_dir("/proc/$pid")) {
+		$pid = $this->process($name);
+		if ($pid !== null) {
 			exec('kill -TERM ' . $pid . ' 2>/dev/null');
 		}
 		$this->cleanUp($name, true);
+	}
+
+	/**
+	 * The pid of the ffmpeg writing $name, or null if there is none. After a
+	 * restart the pid it left can be any process's, so its command has to name
+	 * the work file.
+	 */
+	private function process(string $name): ?int {
+		$base = $this->store->root() . "/$name";
+		$pid = is_file("$base.pid") ? (int)file_get_contents("$base.pid") : 0;
+
+		return $pid > 0 && str_contains((string)@file_get_contents("/proc/$pid/cmdline"), "$base.part.mp4") ? $pid : null;
 	}
 
 	/** Move a finished render into place. */
