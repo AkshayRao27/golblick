@@ -1089,6 +1089,11 @@ function videoControls(video: HTMLVideoElement, redraw: () => void, trimming: Tr
   };
   const startTrimming = () => {
     if (choosing || trimming.save === null) return;
+    // Without its length there are no frames to choose from, and Save would keep one or none.
+    if (!(Number.isFinite(video.duration) && video.duration > 0)) {
+      trimming.say('The video can be trimmed once it has been stitched and has loaded.');
+      return;
+    }
     video.pause();
     choosing = true;
     draft = opened = keptFrames();

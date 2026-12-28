@@ -234,3 +234,20 @@ test('widening the trim to all of a cut copy keeps the part the copy holds', asy
   assert.equal(requests[0][0], 'PUT');
   assert.ok(Math.abs(requests[0][2].start - 1.001) < 1e-6 && Math.abs(requests[0][2].end - 3.003) < 1e-6);
 });
+
+test('a clip can\'t be trimmed before it has loaded', async () => {
+  const [early, requests, later] = await inPage(async () => {
+    await show({ trim: { start: 1.001, end: 3.003 } });
+    button('Trim').click();
+    const text = screen_();
+    press('Enter');
+    await settle();
+    const sent = [...window.requests];
+    video.arrive();
+    button('Trim').click();
+    return [text, sent, screen_()];
+  });
+  assert.match(early, /can be trimmed once it has been stitched and has loaded/);
+  assert.deepEqual(requests, []);
+  assert.match(later, /Keeps 0:02\.0 of 0:10\.0/);
+});
