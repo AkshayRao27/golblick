@@ -28,6 +28,33 @@ jobs:
       - run: uv run --no-sync pytest -q
       - run: uv run --no-sync ruff check src tests
 
+  everything:
+    # The jobs above skip what they have no program for: ffmpeg, Qt, a keyring, Chrome.
+    name: Everything, nothing skipped
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: nextcloud-app/package-lock.json
+      - name: What the video, viewer window and keyring tests need
+        run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg gnome-keyring dbus-daemon libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+      - run: npm ci
+        working-directory: nextcloud-app
+      - run: uv sync --group dev --extra desktop
+      - name: Tests
+        shell: bash   # with pipefail, so a failing test isn't hidden by tee
+        run: uv run --no-sync pytest -q -rs | tee tests.txt
+      - name: Only the lens tables without a correction may skip
+        run: |
+          grep '^SKIPPED' tests.txt | grep -v 'has no measured correction' && exit 1
+          grep -E '[0-9]+ passed' tests.txt
+
   nextcloud-app:
     name: Nextcloud app
     runs-on: ubuntu-latest
