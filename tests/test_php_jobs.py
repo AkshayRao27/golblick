@@ -58,6 +58,8 @@ $nc->renderer->abandon($name);
 usleep(200000);
 return [$state, is_dir("/proc/$pid")];
 """) == ["running", False]
+
+
 @pytest.mark.parametrize("change", [
     "$nc->settings->setVideoWidth(3840);",
     "rename(\"$nc->videos/$name.trimmed\", \"$nc->videos/$old.trimmed\"); rename(\"$nc->videos/$name.beside\", \"$nc->videos/$old.beside\");",
@@ -97,6 +99,8 @@ $waiting = [$nc->store->cutOf($clip), $nc->store->cutOf(VideoStore::beside($clip
 $nc->renderer->publish($clip, $new);
 return [...$waiting, $nc->store->cutOf(VideoStore::beside($clip))];
 """) == [None, {"start": 1.0, "end": 2.0}, None]
+
+
 def test_a_copy_that_cant_be_saved_doesnt_hold_up_the_others(app):
     assert app("""
 $stuck = $nc->clip('VID_20260101_120000_00_001.insv', 'first');
@@ -126,6 +130,8 @@ $nc->cron();
 $nc->cron();
 return [$busy, $nc->beside($clip)];
 """) == [1, "cut"]
+
+
 def test_a_cut_that_a_restart_interrupts_is_started_again(app):
     # The full copy is in the app's data, and the one next to the clip was cut to an earlier trim.
     assert app("""
@@ -153,6 +159,8 @@ $nc->cron();
 $nc->cron();
 return $nc->beside($clip);
 """) == "cut"
+
+
 def test_a_clip_that_couldnt_be_opened_for_a_moment_isnt_remembered_as_unsteadyable(app):
     assert app("""
 $clip = $nc->clip('VID_20260101_120000_00_001.insv');
@@ -176,6 +184,8 @@ $folder->files[$name] = new class {
 };
 return [$nc->motion->track($clip), $folder->files[$name]->getContent()];
 """) == [None, "{}"]
+
+
 def test_a_view_set_while_a_clips_default_is_worked_out_is_kept(app):
     assert app("""
 $clip = $nc->clip('VID_20260101_120000_00_001.insv');
@@ -193,6 +203,8 @@ Node::$broken = [$clip->getName()];
 $nc->views->get($clip, true);
 return $nc->config->folders['views']->files;
 """) == []
+
+
 def test_a_stitch_that_cant_start_leaves_no_work_files(app):
     assert app("""
 $clip = $nc->clip('VID_20260101_120000_00_001.insv');
@@ -203,3 +215,16 @@ $nc->store->markRange($name, ['start' => 1.0, 'end' => 2.0]);
 $nc->cron();
 return [array_keys($nc->job->failed()) === [$name], glob("$nc->videos/*")];
 """) == [True, []]
+
+
+def test_the_saved_copies_thumbnails_are_dropped_once_not_at_every_repair(app):
+    assert app("""
+use OCA\\Golblick\\Migration\\RefreshCopyThumbnails;
+eval('namespace OC\\\\Preview; class PreviewService {}');
+$service = new Anything(['getAvailablePreviewsForFile' => fn () => ['preview']]);
+$copy = $nc->clip('VID_20260101_120000_00_001.insv', null, $nc->spherical());
+$step = new RefreshCopyThumbnails($nc->job, $nc->config, new Anything(['get' => fn () => $service]), $nc->log);
+$step->run(new Anything());
+$step->run(new Anything());
+return count(array_filter($service->calls, fn ($call) => $call[0] === 'deletePreview'));
+""") == 1

@@ -8,7 +8,9 @@ declare(strict_types=1);
 
 namespace OCA\Golblick\Migration;
 
+use OCA\Golblick\AppInfo\Application;
 use OCA\Golblick\BackgroundJob\VideoRender;
+use OCP\IAppConfig;
 use OCP\Migration\IOutput;
 use OCP\Migration\IRepairStep;
 use Psr\Container\ContainerInterface;
@@ -24,10 +26,16 @@ use Psr\Log\LoggerInterface;
  * so this uses that service directly. It's Nextcloud's internal API, so if it
  * isn't there or fails, this logs it and does nothing: the old thumbnails
  * then stay until each copy is made again.
+ *
+ * Runs once: Nextcloud runs these steps on every `occ maintenance:repair`
+ * and every time the app is enabled, which Nextcloud AIO does with each update.
  */
 final class RefreshCopyThumbnails implements IRepairStep {
+	private const DONE = 'copy_thumbnails_refreshed';
+
 	public function __construct(
 		private VideoRender $job,
+		private IAppConfig $appConfig,
 		private ContainerInterface $container,
 		private LoggerInterface $logger,
 	) {
@@ -38,6 +46,9 @@ final class RefreshCopyThumbnails implements IRepairStep {
 	}
 
 	public function run(IOutput $output): void {
+		if ($this->appConfig->getValueBool(Application::APP_ID, self::DONE)) {
+			return;
+		}
 		$class = 'OC\\Preview\\PreviewService';
 		if (!class_exists($class)) {
 			$output->info('golblick: no preview service to refresh thumbnails with; skipped');
@@ -58,6 +69,7 @@ final class RefreshCopyThumbnails implements IRepairStep {
 			$output->warning('golblick: could not refresh the thumbnails of saved copies: ' . $e->getMessage());
 			return;
 		}
+		$this->appConfig->setValueBool(Application::APP_ID, self::DONE, true);
 		$output->info("golblick: deleted $deleted cached previews of $copies saved copies");
 	}
 }
