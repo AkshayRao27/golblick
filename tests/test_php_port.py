@@ -6,7 +6,7 @@ import php_app
 import pytest
 
 from golblick.errors import FormatError
-from golblick.vendors.insta360 import calibration, metadata
+from golblick.vendors.insta360 import calibration, keyframe, metadata
 
 REFUSED = """
 use OCA\\Golblick\\Insta360\\FormatError;
@@ -65,3 +65,6 @@ try {
 }
 return $read;
 """, text) == [None, None, None]
+def test_a_keyframe_record_that_ends_at_its_start_code_is_refused():
+    with pytest.raises(FormatError):
+        keyframe.parse(b"\0" * 22 + b"\0\0\0\x01", None)

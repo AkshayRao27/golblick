@@ -59,6 +59,8 @@ def is_keyframe(data: bytes) -> bool:
 
 def _codec(stream: bytes) -> str:
     """The codec, from the type of the first NAL unit, which is a parameter set."""
+    if len(stream) < 5:
+        raise FormatError("keyframe ends at its start code")
     first = stream[4]
     if (first >> 1) & 0x3F == 32:  # HEVC video parameter set
         return "hevc"
