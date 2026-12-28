@@ -156,22 +156,22 @@ final class Imu {
 	 * frame; 0, don't correct, otherwise.
 	 *
 	 * @param array<int, list<string|int>> $fields Protobuf::fields of the metadata record
-	 * @param list<float> $frameTimes self::frameTimes
+	 * @param string $log record 0x0400, whole, even where the clip was cut
 	 */
-	public static function readout(array $fields, string $model, array $frameTimes): float {
+	public static function readout(array $fields, string $model, string $log, int $stride): float {
 		$value = $fields[Protobuf::READOUT][0] ?? null;
 		if (!\in_array($model, self::READS_DOWN, true) || !\is_string($value) || \strlen($value) !== 8
-			|| \count($frameTimes) < 2) {
+			|| \strlen($log) < 32) {
 			return 0.0;
 		}
 		$ms = unpack('e', $value)[1];
 		$steps = [];
-		for ($i = 1; $i < \count($frameTimes); ++$i) {
-			$steps[] = $frameTimes[$i] - $frameTimes[$i - 1];
+		for ($at = 16; $at + 16 <= \strlen($log); $at += 16) {
+			$steps[] = unpack('P', $log, $at)[1] - unpack('P', $log, $at - 16)[1];
 		}
 		sort($steps);
 		// A frame is read within its own period; anything else isn't a readout time.
-		$spacing = $steps[intdiv(\count($steps), 2)];
+		$spacing = $steps[intdiv(\count($steps), 2)] * self::CLOCK[$stride];
 
 		return is_finite($ms) && $ms > 0.0 && $ms < 1000.0 * $spacing ? $ms / 1000.0 : 0.0;
 	}

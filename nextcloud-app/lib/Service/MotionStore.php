@@ -114,9 +114,9 @@ final class MotionStore {
 			if ($read === null) {
 				return null;
 			}
-			[$fields, $model, $record, $stride, $frames] = $read;
+			[$fields, $model, $record, $stride, $frames, , $log] = $read;
 			$turns = Stabilise::shutter($record, $stride, Imu::motionAxes($model), Imu::gains($fields, $stride), $frames,
-				Imu::readout($fields, $model, $frames));
+				Imu::readout($fields, $model, $log, $stride));
 		} catch (FormatError|\InvalidArgumentException $e) {
 			$this->logger->debug('golblick: rolling shutter left in for ' . $clip->getName() . ': ' . $e->getMessage());
 
@@ -126,7 +126,7 @@ final class MotionStore {
 		return $turns === null ? null : Stabilise::shutterFor($turns, $orientation);
 	}
 
-	/** @return array{array, string, string, int, list<float>, int}|null fields, model, record, stride, frame times, the opening's first sample */
+	/** @return array{array, string, string, int, list<float>, int, string}|null fields, model, record, stride, frame times, the opening's first sample, frame log */
 	private function read(File $clip): ?array {
 		$handle = $clip->fopen('r');
 		if ($handle === false) {
@@ -153,7 +153,7 @@ final class MotionStore {
 		$cut = $trailer->get(Trailer::CUT);
 		$frames = Imu::frameTimes($record, $stride, $log, $first, Imu::frameOffset($fields), Imu::cutFrames($cut));
 
-		return [$fields, $model, $record, $stride, $frames, Imu::openingSample($record, $fields, $log, $cut)];
+		return [$fields, $model, $record, $stride, $frames, Imu::openingSample($record, $fields, $log, $cut), $log];
 	}
 
 	private function compute(File $clip): ?array {
