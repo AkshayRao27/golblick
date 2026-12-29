@@ -253,6 +253,31 @@ def _keyring_attributes(server: str) -> dict[str, str]:
     return {**_KEYRING, "server": server_url(server)}
 
 
+def _accounts(server: str) -> set[str]:
+    """The user ids the desktop client syncs folders for from ``server``."""
+    return {place.user for _, place in sync_folders() if place.server == server_url(server)}
+
+
+def _account(kept: dict[str, str], synced: set[str]) -> str | None:
+    """The user id a password kept under ``kept`` is for; None if that can't be told.
+
+    2026.12 kept only the name logged in with, which can be an email address instead of the user id.
+    """
+    login = kept.get("user")
+    return kept.get("account") or (login if login in synced else None)
+
+
+def _user_id(linked: Server) -> str | None:
+    """The user id of ``linked``'s account, as the desktop client's settings and WebDAV paths have it."""
+    try:
+        status, raw = _request(f"{linked.url}/ocs/v2.php/cloud/user?format=json", "GET", None, linked.headers,
+                               linked.timeout)
+        found = json.loads(raw)["ocs"]["data"]["id"] if status == 200 else None
+    except (NextcloudError, ValueError, KeyError, TypeError):
+        return None
+    return found if isinstance(found, str) and found else None
+
+
 def link(server: str, show: Callable[[str], object], cancelled: Callable[[], bool] = lambda: False,
          wait: float = 1200.0, every: float = 2.0) -> str:
     """Link to ``server`` with Nextcloud's Login Flow v2; the user name it was approved for.
@@ -285,19 +310,28 @@ def link(server: str, show: Callable[[str], object], cancelled: Callable[[], boo
             status = None
         if status == 200:
             got = json.loads(raw)
+            linked = Server(server, got["loginName"], got["appPassword"])
+            new = {**attributes, "user": got["loginName"]}
+            account = _user_id(linked)
+            if account is not None:
+                new["account"] = account
             try:
-                keyring.store(f"golblick: Nextcloud at {urllib.parse.urlsplit(server).netloc}",
-                              {**attributes, "user": got["loginName"]}, got["appPassword"])
+                keyring.store(f"golblick: Nextcloud at {urllib.parse.urlsplit(server).netloc}", new,
+                              got["appPassword"])
             except keyring.KeyringError:
-                _revoke(Server(server, got["loginName"], got["appPassword"]))
+                _revoke(linked)
                 raise
+            synced = _accounts(server)
             for password, kept in previous:
+                other = _account(kept, synced)
+                if other in synced and other != (account or got["loginName"]):
+                    continue   # another account the desktop client syncs, linked beside this one
                 # The password this one replaces in the keyring would otherwise stay valid, unseen, on the server.
                 if password != got["appPassword"]:
                     _revoke(Server(server, kept.get("user", ""), password))
-                # Kept under another user's name it isn't replaced, and could be the one found from now on.
-                if kept.get("user") not in (None, got["loginName"]):
-                    keyring.delete({**attributes, "user": kept["user"]})
+                # Kept under other attributes it isn't replaced, and could be the one found from now on.
+                if not new.items() <= kept.items():
+                    keyring.delete(kept, exactly=True)
             return got["loginName"]
         time.sleep(every)
     raise NextcloudError("the login wasn't approved in time")
@@ -314,29 +348,40 @@ def _revoke(linked: Server) -> bool:
     return status in (200, 401) and b'"ocs"' in raw
 
 
-def unlink(server: str) -> bool | None:
+def unlink(server: str, user: str | None = None) -> bool | None:
     """Forget the link to ``server`` and ask the server to revoke its password: whether it did; None if it wasn't linked.
 
+    Every account's there, or only the one with the user id ``user``.
     Offline, the password stays listed in Nextcloud's security settings, to revoke there.
     Raises KeyringError when the keyring stays locked.
     """
     found = keyring.lookup_all(_keyring_attributes(server), prompt=True)
+    if user is not None:
+        synced = _accounts(server)
+        found = [each for each in found if _account(each[1], synced) in (user, None)]
     if not found:
         return None
     revoked = all([_revoke(Server(server, kept.get("user", ""), password)) for password, kept in found])
-    keyring.delete(_keyring_attributes(server))
+    if user is None:
+        keyring.delete(_keyring_attributes(server))
+    else:
+        for _, kept in found:
+            keyring.delete(kept, exactly=True)
     return revoked
 
 
-def connect(server: str, prompt: bool = False) -> Server | None:
-    """The linked ``server``, or None if it isn't linked (or the keyring is locked and ``prompt`` isn't set)."""
+def connect(server: str, user: str | None = None) -> Server | None:
+    """The linked ``server``, for the account with the user id ``user`` if given; None if it isn't linked or the keyring is locked."""
     try:
-        found = keyring.lookup(_keyring_attributes(server), prompt)
+        found = [each for each in keyring.lookup_all(_keyring_attributes(server)) if each[1].get("user")]
     except keyring.KeyringError:
         return None
-    if found is None or not found[1].get("user"):
-        return None
-    return Server(server, found[1]["user"], found[0])
+    if user is not None and found:
+        synced = _accounts(server)
+        # One that doesn't say whose it is comes last: it may be this account's.
+        of = {account: each for each in found if (account := _account(each[1], synced)) in (user, None)}
+        found = [of[account] for account in (user, None) if account in of]
+    return Server(server, found[0][1]["user"], found[0][0]) if found else None
 
 
 def _wrap(degrees: float) -> float:
@@ -372,7 +417,7 @@ def sync(path: str | Path, heading: float = 0.0, folders: list[tuple[Path, Place
     where = place(path, folders)
     if where is None:
         return set()
-    server = server or connect(where.server)
+    server = server or connect(where.server, where.user)
     if server is None:
         return set()
     known = views.sync_state(path)["nextcloud"]

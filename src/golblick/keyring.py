@@ -346,6 +346,11 @@ class _Keyring:
         if waiting != "/" and self._prompt(waiting, 300) is None:
             raise KeyringError("the keyring stayed locked, so the password wasn't stored")
 
+    def attributes(self, item: str) -> dict[str, str]:
+        (kept,) = self.bus.call(_SERVICE, item, "org.freedesktop.DBus.Properties", "Get", "ss",
+                                "org.freedesktop.Secret.Item", "Attributes")
+        return dict(kept[1])
+
     def delete(self, item: str) -> None:
         (waiting,) = self.bus.call(_SERVICE, item, "org.freedesktop.Secret.Item", "Delete")
         if waiting != "/":
@@ -393,18 +398,18 @@ def lookup_all(attributes: dict[str, str], prompt: bool = False) -> list[tuple[s
     with _Bus() as bus:
         keyring = _Keyring(bus)
         for item in keyring.find(attributes, prompt):
-            (kept,) = bus.call(_SERVICE, item, "org.freedesktop.DBus.Properties", "Get", "ss",
-                               "org.freedesktop.Secret.Item", "Attributes")
-            found.append((keyring.secret(item).decode(), dict(kept[1])))
+            found.append((keyring.secret(item).decode(), keyring.attributes(item)))
     return found
 
 
 @_bus_errors
-def delete(attributes: dict[str, str]) -> int:
-    """Forget every secret kept under ``attributes``; how many there were."""
+def delete(attributes: dict[str, str], exactly: bool = False) -> int:
+    """Forget every secret kept under ``attributes``, or with ``exactly`` only under no others; how many there were."""
     with _Bus() as bus:
         keyring = _Keyring(bus)
         items = keyring.find(attributes, prompt=True)
+        if exactly:
+            items = [item for item in items if keyring.attributes(item) == attributes]
         for item in items:
             keyring.delete(item)
     return len(items)

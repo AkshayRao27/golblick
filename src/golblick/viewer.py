@@ -1168,7 +1168,7 @@ class _Link(QObject):
     def linked(self) -> bool:
         from . import nextcloud
 
-        return self.where is not None and nextcloud.connect(self.where.server) is not None
+        return self.where is not None and nextcloud.connect(self.where.server, self.where.user) is not None
 
     def read_only(self) -> bool:
         """Whether the linked server refused changes to this file when it was last asked."""
@@ -1188,7 +1188,10 @@ class _Link(QObject):
             except (nextcloud.NextcloudError, keyring.KeyringError, OSError) as exc:
                 self.told.emit(f"Couldn't link to Nextcloud: {exc}")
                 return
-            self.told.emit(f"Linked to {self.host} as {user}. Views and trims of synced files will be synced to Nextcloud.")
+            if self.linked():
+                self.told.emit(f"Linked to {self.host} as {user}. Views and trims of synced files will be synced to Nextcloud.")
+            else:
+                self.told.emit(f"Linked to {self.host} as {user}, but this file is synced as {self.where.user}. To link that account too, log out of {self.host} in the browser first.")
             self.relinked.emit()
             self.sync()
 
@@ -1199,7 +1202,7 @@ class _Link(QObject):
 
         def work() -> None:
             try:
-                revoked = nextcloud.unlink(self.where.server)
+                revoked = nextcloud.unlink(self.where.server, self.where.user)
             except (nextcloud.NextcloudError, keyring.KeyringError, OSError) as exc:
                 self.told.emit(f"Couldn't unlink: {exc}")
                 return

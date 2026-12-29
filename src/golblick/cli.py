@@ -980,6 +980,10 @@ def cmd_link(args: argparse.Namespace) -> int:
     print(f"Linked to {server} as {user}.")
     if server not in servers:
         print("The Nextcloud desktop client doesn't sync a folder from it, so no file here will use it yet.")
+    accounts = sorted({place.user for _, place in nextcloud.sync_folders() if place.server == server})
+    for account in accounts:
+        if nextcloud.connect(server, account) is None:
+            print(f"Files synced as {account} aren't linked. To link that account too, log out of {server} in the browser, then run this again.")
     return 0
 
 

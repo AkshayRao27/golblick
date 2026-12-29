@@ -17,6 +17,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -342,7 +343,7 @@ def test_a_file_that_isnt_synced_or_a_server_that_isnt_linked_is_left_alone(sync
     clip, folders = synced
     elsewhere = _clip(data, "VID_20260101_120000_00_002.insv")
     assert nextcloud.sync(elsewhere, folders=folders, server=FakeServer()) == set()
-    monkeypatch.setattr(nextcloud, "connect", lambda server, prompt=False: None)
+    monkeypatch.setattr(nextcloud, "connect", lambda server, user=None: None)
     views.save_view(clip, {"longitude": 20.0, "latitude": 0.0, "fov": 75.0})
     assert nextcloud.sync(clip, folders=folders) == set()
 
@@ -409,6 +410,7 @@ def test_a_change_made_while_the_server_answers_isnt_undone_by_the_answer(synced
 class _Handler(BaseHTTPRequestHandler):
     seen: list = []
     polls = 0
+    account: str | None = None
 
     def log_message(self, *_):
         pass
@@ -438,6 +440,11 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 self._answer(200, {"server": base, "loginName": "alex", "appPassword": "app-pw"})
 
+    def do_GET(self):
+        type(self).seen.append(("GET", self.path, self.headers, b""))
+        known = self.path == "/ocs/v2.php/cloud/user?format=json" and type(self).account
+        self._answer(200 if known else 404, {"ocs": {"data": {"id": type(self).account}}} if known else {})
+
     def do_PROPFIND(self):
         body = self._body()
         type(self).seen.append(("PROPFIND", self.path, self.headers, body))
@@ -462,7 +469,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def http_server():
-    _Handler.seen, _Handler.polls, _Handler.ahead = [], 0, 0.0
+    _Handler.seen, _Handler.polls, _Handler.ahead, _Handler.account = [], 0, 0.0, None
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_address[1]}"
@@ -561,8 +568,8 @@ class Ring(list):
     def store(self, label, attributes, password):
         self[:] = [item for item in self if item[0] != attributes] + [(dict(attributes), password)]
 
-    def delete(self, attributes):
-        self[:] = [item for item in self if not attributes.items() <= item[0].items()]
+    def delete(self, attributes, exactly=False):
+        self[:] = [item for item in self if not (attributes == item[0] if exactly else attributes.items() <= item[0].items())]
 
 
 @pytest.mark.parametrize("before", [[("sam", "old-pw")], [("sam", "old-pw"), ("alex", "older-pw")],
@@ -584,6 +591,82 @@ def test_unlinking_revokes_every_password_kept_for_the_server(http_server, monke
     assert nextcloud.unlink(http_server) is True and not ring
     assert [r[2]["Authorization"] for r in _Handler.seen if r[0] == "DELETE"] == [_basic("sam", "old-pw"),
                                                                                   _basic("alex", "app-pw")]
+
+
+def _two_accounts(monkeypatch, server):
+    """The desktop client syncs a folder for alex and one for sam, from the same server."""
+    places = [nextcloud.Place(server, user, "/") for user in ("sam", "alex")]
+    monkeypatch.setattr(nextcloud, "sync_folders", lambda configs=None: [(Path("/home/x") / p.user, p) for p in places])
+
+
+def _login(linked):
+    return None if linked is None else linked.headers["Authorization"]
+
+
+def test_a_second_account_on_the_server_is_linked_beside_the_first(http_server, monkeypatch):
+    _two_accounts(monkeypatch, http_server)
+    # Kept by 2026.12, which didn't say whose account it is.
+    ring = Ring(monkeypatch, http_server, ("sam", "sam-pw"))
+    assert nextcloud.connect(http_server, "alex") is None
+    # And one for a user nothing here is synced as.
+    ring.store("", {**ring[0][0], "user": "eve"}, "eve-pw")
+
+    nextcloud.link(http_server, lambda page: None, every=0.01)
+    assert _login(nextcloud.connect(http_server, "alex")) == _basic("alex", "app-pw")
+    assert _login(nextcloud.connect(http_server, "sam")) == _basic("sam", "sam-pw")
+    assert [r[2]["Authorization"] for r in _Handler.seen if r[0] == "DELETE"] == [_basic("eve", "eve-pw")]
+
+    assert nextcloud.unlink(http_server, "alex") is True
+    assert [kept["user"] for kept, _ in ring] == ["sam"]
+    assert nextcloud.connect(http_server, "alex") is None
+    assert nextcloud.unlink(http_server, "alex") is None
+
+
+def test_a_password_goes_with_the_account_it_is_for_not_the_name_logged_in_with(http_server, monkeypatch):
+    _two_accounts(monkeypatch, http_server)
+    ring = Ring(monkeypatch, http_server, ("alex", "old-pw"))
+    _Handler.account = "sam"   # logged in as "alex", say an alias, to sam's account
+    nextcloud.link(http_server, lambda page: None, every=0.01)
+    assert [kept.get("account") for kept, _ in ring] == [None, "sam"]
+    assert _login(nextcloud.connect(http_server, "sam")) == _basic("alex", "app-pw")
+    assert _login(nextcloud.connect(http_server, "alex")) == _basic("alex", "old-pw")
+
+    # Linked again: the old one is replaced, though it was kept without saying whose account it is.
+    _Handler.account, _Handler.polls = "alex", 0
+    nextcloud.link(http_server, lambda page: None, every=0.01)
+    assert sorted((kept["account"], password) for kept, password in ring) == [("alex", "app-pw"), ("sam", "app-pw")]
+
+
+def test_a_file_is_synced_with_its_own_accounts_password(synced, monkeypatch):
+    clip, folders = synced
+    asked = []
+    monkeypatch.setattr(nextcloud, "connect", lambda server, user=None: asked.append((server, user)))
+    nextcloud.sync(clip, folders=folders)
+    where = nextcloud.place(clip, folders)
+    assert asked == [(where.server, where.user)]
+
+
+def test_the_player_says_when_the_file_belongs_to_another_account_than_the_one_linked(http_server, monkeypatch):
+    pytest.importorskip("PySide6")
+    from PySide6.QtCore import QObject, Qt
+
+    from golblick import viewer
+
+    _two_accounts(monkeypatch, http_server)
+    Ring(monkeypatch, http_server)
+    # Only the viewer's threads run at once: the server here needs its own.
+    now = SimpleNamespace(Thread=lambda target, daemon: SimpleNamespace(start=target), Lock=threading.Lock)
+    monkeypatch.setattr(viewer, "threading", now)
+    monkeypatch.setattr(viewer._Link, "sync", lambda self: None)
+    monkeypatch.setattr(viewer._Link, "browse", type("Quiet", (), {"emit": lambda *_: None, "connect": lambda *_: None})())
+    said = []
+    for user in ("alex", "sam"):   # the browser is logged in as alex both times
+        _Handler.polls = 1
+        monkeypatch.setattr(nextcloud, "place", lambda path, user=user: nextcloud.Place(http_server, user, "/a.insp"))
+        link = viewer._Link(QObject(), "a.insp", lambda text, seconds: None)
+        link.told.connect(said.append, Qt.ConnectionType.DirectConnection)
+        link.link()
+    assert ["this file is synced as sam" in text for text in said if text.startswith("Linked")] == [False, True]
 
 
 def test_an_answer_cut_short_is_said_as_the_server_being_unreachable():
@@ -778,12 +861,17 @@ def test_a_secret_is_kept_replaced_found_and_forgotten_in_a_throwaway_keyring(tm
         secret, kept = keyring.lookup(a)
         print(secret, kept["user"], keyring.lookup({**a, "server": "https://y.test"}))
         print(keyring.delete(a), keyring.lookup(a))
+        keyring.store("golblick: x.test", {**a, "user": "alex"}, "old")
+        keyring.store("golblick: x.test", {**a, "user": "alex", "account": "id"}, "new")
+        (_, old), = [each for each in keyring.lookup_all(a) if each[0] == "old"]
+        print(keyring.delete(old, exactly=True), [secret for secret, _ in keyring.lookup_all(a)])
         """)
     run = subprocess.run(
         ["dbus-run-session", "--", "sh", "-c",
          'echo -n test | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1; "$0" -c "$1"',
          sys.executable, script], env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
     assert run.stdout.split("\n")[:3] == ["None", "second alex None", "1 None"], run.stderr
+    assert run.stdout.split("\n")[3] == "1 ['new']", run.stderr
 
 
 @pytest.mark.skipif(not shutil.which("dbus-run-session"), reason="needs dbus-run-session")
@@ -849,6 +937,6 @@ def test_the_player_says_when_the_server_didnt_confirm_the_password_was_revoked(
     link.told.connect(said.append, Qt.ConnectionType.DirectConnection)
     monkeypatch.setattr(viewer.threading, "Thread", lambda target, daemon: type("Now", (), {"start": lambda _: target()})())
     for revoked in (True, False):
-        monkeypatch.setattr(nextcloud, "unlink", lambda server, answer=revoked: answer)
+        monkeypatch.setattr(nextcloud, "unlink", lambda server, user, answer=revoked: answer)
         link.unlink()
     assert ["didn't confirm" in text for text in said] == [False, True]
