@@ -40,6 +40,9 @@ def _human(size: float) -> str:
 def _require_vendor(path: str):
     vendor = detect(path)
     if vendor is None:
+        if str(path).endswith(".nextcloud"):
+            # What the Nextcloud desktop client leaves for a file it hasn't downloaded, with virtual files on.
+            raise UnsupportedFile(f"{path}: not downloaded from Nextcloud yet. In the file manager, choose Make always available locally for it, then try again")
         raise UnsupportedFile(f"{path}: golblick doesn't know how to read this file")
     return vendor
 

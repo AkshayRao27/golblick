@@ -294,6 +294,14 @@ def test_the_file_picker_starts_where_the_last_file_came_from(tmp_path, qt, monk
     assert shown[1] == str(trip) and shown[0] != str(trip)
 
 
+def test_a_virtual_file_that_isnt_downloaded_yet_is_said_to_be(tmp_path, capsys):
+    # The Nextcloud desktop client's stand-in for a file that's only on the server: one byte, this suffix.
+    placeholder = tmp_path / "IMG_20260101_120000_00_001.insp.nextcloud"
+    placeholder.write_bytes(b" ")
+    assert cli.main(["probe", str(placeholder)]) == 1
+    assert "not downloaded from Nextcloud yet" in capsys.readouterr().err
+
+
 def test_open_refuses_a_missing_file(home, capsys):
     pytest.importorskip("numpy")
     pytest.importorskip("PIL")
