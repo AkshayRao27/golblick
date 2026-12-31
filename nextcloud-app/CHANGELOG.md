@@ -23,6 +23,7 @@ The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHu
 - Pausing a video just as it opened, before it had started, made it play anyway, muted.
 - A clip opened before it was stitched kept showing its first frame after the stitch was done, until the page was reloaded.
 - While trimming, pressing Enter with **Cancel** in focus saved the trim.
+- The setup check and the README said that `--path` and `--user` limit `occ memories:index --force` to some folders. They don't: `--force` makes Memories index the whole library again. Both now suggest **Refresh metadata** in Memories first, which indexes only the photos you select.
 
 ## 2026.12.2 - 2026-12-23
 

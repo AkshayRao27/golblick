@@ -293,7 +293,7 @@ final class SetupCheck {
 		}
 
 		return $this->item('memories_pano', 'warn', "$flat of $indexed .insp photos have no \"View panorama\" in Memories",
-			'Memories marks a photo as a panorama when it indexes it, and doesn\'t go back over photos it indexed before version 10. Without the mark, Memories\' Android app can\'t show them as a sphere; in a browser, golblick\'s own button stands in. Re-index them with "occ memories:index --force". On a large library, add --user and --path to limit it to the folders that hold .insp photos.');
+			'Memories marks a photo as a panorama when it indexes it, and doesn\'t go back over photos it indexed before version 10. Without the mark, Memories\' Android app can\'t show them as a sphere; in a browser, golblick\'s own button stands in. To mark them, select them in Memories and choose "Refresh metadata" from the menu, which indexes only those photos. "occ memories:index --force" marks them too, but it indexes the whole library again, whatever --user or --path says: Memories\' background job goes through every other photo afterwards, which can take hours on a large library.');
 	}
 
 	/** @return array{id: string, level: 'ok'|'warn'|'error'|'info', title: string, detail: string} */
