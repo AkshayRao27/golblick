@@ -19,6 +19,9 @@ namespace OCP\BackgroundJob {
 
 		public function setTimeSensitivity(int $sensitivity): void {
 		}
+
+		public function setAllowParallelRuns(bool $allow): void {
+		}
 	}
 	abstract class QueuedJob {
 		public function __construct($time) {
@@ -224,6 +227,21 @@ namespace {
 
 		public function fileExists(string $name): bool {
 			return isset($this->files[$name]);
+		}
+
+		public function getDirectoryListing(): array {
+			return array_map(fn (string $name): object => new class($this, $name) {
+				public function __construct(private AppFolder $folder, private string $name) {
+				}
+
+				public function getName(): string {
+					return $this->name;
+				}
+
+				public function delete(): void {
+					unset($this->folder->files[$this->name]);
+				}
+			}, array_keys($this->files));
 		}
 
 		public function getFile(string $name): object {

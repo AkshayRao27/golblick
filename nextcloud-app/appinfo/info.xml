@@ -33,6 +33,7 @@ Optionally, it stitches `.insv` videos too, in the background with ffmpeg, into 
     <background-jobs>
         <job>OCA\Golblick\BackgroundJob\Prerender</job>
         <job>OCA\Golblick\BackgroundJob\VideoRender</job>
+        <job>OCA\Golblick\BackgroundJob\CacheCleanup</job>
     </background-jobs>
     <repair-steps>
         <post-migration>
