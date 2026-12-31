@@ -467,6 +467,12 @@ class _Handler(BaseHTTPRequestHandler):
         return super().date_time_string(time.time() + type(self).ahead)
 
 
+@pytest.fixture(autouse=True)
+def no_real_keyring(monkeypatch):
+    """A keyring call a test forgot to replace fails, instead of reaching the keyring of whoever runs the tests."""
+    monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+
+
 @pytest.fixture
 def http_server():
     _Handler.seen, _Handler.polls, _Handler.ahead, _Handler.account = [], 0, 0.0, None
@@ -497,9 +503,7 @@ def test_linking_waits_for_the_browser_and_keeps_the_app_password_in_the_keyring
 
 
 def test_linking_again_revokes_the_password_it_replaces(http_server, monkeypatch):
-    monkeypatch.setattr(keyring, "ready", lambda: None)
-    monkeypatch.setattr(keyring, "lookup_all", lambda attributes, prompt=False: [("old-pw", {"user": "alex"})])
-    monkeypatch.setattr(keyring, "store", lambda label, attributes, secret: None)
+    Ring(monkeypatch, http_server, ("alex", "old-pw"))
 
     nextcloud.link(http_server, lambda page: None, every=0.01)
     deletes = [r for r in _Handler.seen if r[0] == "DELETE"]
