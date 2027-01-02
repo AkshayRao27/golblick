@@ -13,6 +13,9 @@ use OCP\Files\File;
 use OCP\Files\IAppData;
 use OCP\Files\NotFoundException;
 use OCP\Files\SimpleFS\ISimpleFolder;
+use OCP\Lock\ILockingProvider;
+use OCP\Lock\LockedException;
+use Psr\Log\LoggerInterface;
 
 /**
  * Full-size panoramas, rendered once per file version and kept in app data.
@@ -28,9 +31,17 @@ use OCP\Files\SimpleFS\ISimpleFolder;
  * its own stitch.
  */
 final class PanoramaStore {
+	/** Longer than a render takes; past it a request is answered without one. */
+	private const LOCK_WAIT = 25.0;
+
+	/** Seconds to wait for another request's render of the same file. */
+	public float $lockWait = self::LOCK_WAIT;
+
 	public function __construct(
 		private IAppData $appData,
 		private Settings $settings,
+		private ILockingProvider $locks,
+		private LoggerInterface $logger,
 	) {
 	}
 
@@ -42,7 +53,10 @@ final class PanoramaStore {
 		return strcasecmp($file->getExtension(), 'insp') === 0;
 	}
 
-	/** The panorama as JPEG bytes, or null if this file can't be rendered. */
+	/**
+	 * The panorama as JPEG bytes, or null if this file can't be rendered, or
+	 * another request is still rendering it.
+	 */
 	public function get(File $file): ?string {
 		if (!self::isCandidate($file)) {
 			return null;
@@ -58,19 +72,51 @@ final class PanoramaStore {
 		} catch (NotFoundException $e) {
 		}
 
-		$jpeg = $this->turnedFromBefore($file, $width) ?? $this->rendered($file, $width);
-		if ($jpeg === null) {
+		// A render is seconds of CPU and a large part of the memory limit, so
+		// requests arriving together wait for the first one's instead.
+		$lock = 'golblick/panorama/' . $file->getId();
+		if (!$this->lock($lock)) {
 			return null;
 		}
+		try {
+			try {
+				return $folder->getFile($name)->getContent();
+			} catch (NotFoundException $e) {
+			}
 
-		foreach ($folder->getDirectoryListing() as $old) {
-			if (str_starts_with($old->getName(), $prefix)) {
-				$old->delete();
+			$jpeg = $this->turnedFromBefore($file, $width) ?? $this->rendered($file, $width);
+			if ($jpeg === null) {
+				return null;
+			}
+
+			foreach ($folder->getDirectoryListing() as $old) {
+				if (str_starts_with($old->getName(), $prefix)) {
+					$old->delete();
+				}
+			}
+			$folder->newFile($name, $jpeg);
+
+			return $jpeg;
+		} finally {
+			$this->locks->releaseLock($lock, ILockingProvider::LOCK_EXCLUSIVE);
+		}
+	}
+
+	/** Takes $path, waiting up to lockWait for whoever holds it. */
+	private function lock(string $path): bool {
+		$deadline = microtime(true) + $this->lockWait;
+		while (true) {
+			try {
+				$this->locks->acquireLock($path, ILockingProvider::LOCK_EXCLUSIVE);
+
+				return true;
+			} catch (LockedException $e) {
+				if (microtime(true) >= $deadline) {
+					return false;
+				}
+				usleep(200_000);
 			}
 		}
-		$folder->newFile($name, $jpeg);
-
-		return $jpeg;
 	}
 
 	private function rendered(File $file, int $width): ?string {
@@ -80,6 +126,7 @@ final class PanoramaStore {
 		}
 		ob_start();
 		imagejpeg($image->resource(), null, 90);
+		$this->logger->debug('golblick: rendered the panorama of file ' . $file->getId(), ['app' => 'golblick']);
 
 		return (string)ob_get_clean();
 	}

@@ -6,6 +6,7 @@ The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHu
 
 ### Fixed
 
+- Several requests for a panorama that wasn't cached yet each rendered it, using several times the CPU and memory. The first now renders it and the others wait for that one.
 - On Nextcloud AIO, each Nextcloud update deletes `config/mimetypemapping.json`, and with it the `.insp` and `.insv` registration. A `.insp` photo added after that got no panorama and didn't appear in Memories, and a `.insv` video got no thumbnail. golblick now registers both again during the update, if they were registered before.
 - A photo or video with a damaged metadata record could make golblick read it in circles until PHP ran out of memory. With such a clip in the library, stitching stopped there every time, and older clips were never stitched. The file is now refused, as the command-line tool does.
 - After a server restart, golblick could take an unrelated process for the stitch it had been running: it waited an hour or more for it, then tried to stop that process. It now checks that the process is its own ffmpeg.
