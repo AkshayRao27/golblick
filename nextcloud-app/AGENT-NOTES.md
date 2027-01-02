@@ -42,7 +42,7 @@ Files the app declines fall through to Nextcloud's own JPEG provider, which then
 
 ## Sharing `image/jpeg` with Nextcloud's own provider
 
-Nextcloud orders preview providers by the **length of their mimetype regex**, descending. This app registers `/^image\/jpeg$/`, which is longer than core's `/image\/jpeg/` and so is tried first. It then looks for the Insta360 trailer magic and returns `null` for anything else, so ordinary JPEGs fall straight through to core.
+Nextcloud orders preview providers by the **length of their mimetype regex**, descending. This app's pattern matches `image/jpeg` alone but repeats it, which makes it longer than core's `/image\/jpeg/` (13 characters) and Imaginary's, which lists every type it takes (92; while this app's was 15, `.insp` thumbnails were the lens pair wherever Imaginary was on). So it is tried first. The pattern has to be valid in JavaScript too: Nextcloud's viewer makes a `RegExp` of every provider's pattern, and one that throws, such as one with a `(?#…)` comment, stops it opening any picture. The provider then looks for the Insta360 trailer magic and returns `null` for anything else, so ordinary JPEGs fall straight through to core.
 
 That ordering is an implementation detail of Nextcloud, not published API. If it changes, the failure is mild: core renders the frame it finds, which is the unprojected lens pair.
 

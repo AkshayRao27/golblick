@@ -32,9 +32,9 @@ final class Application extends App implements IBootstrap {
 	}
 
 	public function register(IRegistrationContext $context): void {
-		// The regex is deliberately longer than core's for the same mimetype;
-		// see OCA\Golblick\Preview\Insta360 for why that matters.
-		$context->registerPreviewProvider(Insta360::class, '/^image\/jpeg$/');
+		// The pattern's length decides who is tried first for JPEG; see
+		// OCA\Golblick\Preview\Insta360::MIME_PATTERN.
+		$context->registerPreviewProvider(Insta360::class, Insta360::MIME_PATTERN);
 		$context->registerPreviewProvider(Insta360Video::class, Insta360Video::MIME_PATTERN);
 		$context->registerPreviewProvider(SphericalCopy::class, '/^video\/mp4$/');
 

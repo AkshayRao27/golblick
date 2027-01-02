@@ -2,6 +2,12 @@
 
 The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHub](https://github.com/AkshayRao27/golblick/releases), which also cover the command-line tool and the desktop viewer. From 2026.12.0 a version is the year, the month and a count of that month's releases.
 
+## Unreleased
+
+### Fixed
+
+- With Nextcloud's Imaginary preview provider switched on, `.insp` thumbnails showed the two fisheye circles instead of the panorama. Nextcloud tries the providers of a type in order of the length of their patterns, and Imaginary's is longer than golblick's was.
+
 ## 2027.1.0 - 2027-01-02
 
 ### Fixed

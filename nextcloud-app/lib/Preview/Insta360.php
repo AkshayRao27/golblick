@@ -36,11 +36,20 @@ use Psr\Log\LoggerInterface;
  */
 final class Insta360 implements IProviderV2 {
 	/**
-	 * Longer than core's '/image\/jpeg/', which is how this gets first refusal.
-	 * See the class docstring.
+	 * Matches image/jpeg and nothing else. The repeats are for its length:
+	 * Nextcloud tries the providers of a type in order of the length of their
+	 * registration patterns, longest first, so this one has to be longer than
+	 * every other that takes JPEG. Core's is '/image\/jpeg/', and Imaginary's,
+	 * which lists all its types, is 92. Don't shorten it.
+	 *
+	 * Keep it valid in JavaScript too: Nextcloud's viewer compiles every
+	 * provider's pattern in the browser, and one it can't parse, such as one
+	 * with a (?#comment), stops it from opening any picture at all.
 	 */
+	public const MIME_PATTERN = '/^(?:image\/jpeg|image\/jpeg|image\/jpeg|image\/jpeg|image\/jpeg|image\/jpeg|image\/jpeg|image\/jpeg|image\/jpeg|image\/jpeg|image\/jpeg|image\/jpeg|image\/jpeg|image\/jpeg)$/';
+
 	public function getMimeType(): string {
-		return '/^image\/jpeg$/';
+		return self::MIME_PATTERN;
 	}
 
 	/**
