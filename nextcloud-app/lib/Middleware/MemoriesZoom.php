@@ -56,7 +56,9 @@ final class MemoriesZoom extends Middleware {
 		if ($methodName !== self::METHOD
 			|| !is_a($controller, self::CONTROLLER)
 			|| $response->getStatus() !== Http::STATUS_OK
-			|| !$this->settings->flag('memories_zoom')) {
+			|| !$this->settings->flag('memories_zoom')
+			// A visitor without an account is on a public link: no sphere means no panorama.
+			|| ($this->userSession->getUser() === null && !$this->settings->flag('sphere_public'))) {
 			return $response;
 		}
 

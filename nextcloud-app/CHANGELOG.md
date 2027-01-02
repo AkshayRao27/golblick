@@ -2,6 +2,12 @@
 
 The Nextcloud app's changes. Versions before 0.8.1 are in the [releases on GitHub](https://github.com/AkshayRao27/golblick/releases), which also cover the command-line tool and the desktop viewer. From 2026.12.0 a version is the year, the month and a count of that month's releases.
 
+## Unreleased
+
+### Fixed
+
+- With spheres on public links switched off, a visitor on a Memories link could still be given the full panorama when zooming in.
+
 ## 2027.1.0 - 2027-01-02
 
 ### Fixed
